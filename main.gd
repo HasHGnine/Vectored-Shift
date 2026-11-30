@@ -5,7 +5,7 @@ const CREEP_SPEED := 0.4
 const MIX_RATE := 22050
 
 const INK := Color("ffb000")
-const INK_BRIGHT := Color("ffd27a")
+const INK_BRIGHT := Color("ffd370ff")
 const INK_DIM := Color("7a5400")
 const PANEL_FILL := Color("1b1a17")
 const PANEL_EDGE := Color("55524a")
