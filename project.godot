@@ -23,7 +23,7 @@ general/default_playback_type.web=0
 
 window/size/viewport_width=1100
 window/size/viewport_height=900
-window/size/mode=1
+window/size/mode=3
 window/size/window_width_override=880
 window/size/window_height_override=720
 window/stretch/mode="canvas_items"
