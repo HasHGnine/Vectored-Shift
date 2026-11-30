@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<!-- shift-shell v5 -->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, user-scalable=no">
+<title>$GODOT_PROJECT_NAME</title>
+<style>
+html,body{margin:0;height:100%;background:#0a0700;overflow:hidden}
+#canvas{display:block;width:100%;height:100%}
+#status{position:fixed;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:#0a0700;color:#ffb000;font:14px "Courier New",monospace;z-index:5}
+#status progress{width:240px;accent-color:#ffb000}
+
+:root{--desk:#0a0700;--paper:#e8dfc6;--ink:#2a2418;--dim:#7a705a;--faint:#8a7f66;--blue:#1b2f7a;--red:#b3261e;
+--pen:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='52' height='52'><g transform='translate(3 3) rotate(45)'><polygon points='0,0 13,-2.8 13,2.8' fill='%23b9b7ae' stroke='%23333' stroke-width='.6'/><rect x='13' y='-3.4' width='3.5' height='6.8' fill='%2355534c'/><rect x='16.5' y='-3.6' width='14.5' height='7.2' fill='%2334332e'/><rect x='31' y='-3.9' width='29' height='7.8' fill='%231d3590' stroke='%230b1235' stroke-width='.8'/><rect x='31' y='-4.1' width='2' height='8.2' fill='%23b9b7ae'/><rect x='33' y='-2.6' width='27' height='1.2' fill='%235f7fe6'/><rect x='38' y='-6.1' width='22.5' height='2' fill='%239d9b92' stroke='%23555' stroke-width='.4'/><circle cx='38' cy='-5.1' r='1.5' fill='%23cfcdc3'/><rect x='60' y='-3.3' width='4.5' height='6.6' fill='%23cfcdc3' stroke='%23666' stroke-width='.4'/><circle cx='0' cy='0' r='1.4' fill='%238c8a82'/></g></svg>") 3 3,crosshair}
+*{box-sizing:border-box}
+#contract{position:fixed;inset:0;overflow:auto;z-index:10;margin:0;background:var(--desk) radial-gradient(ellipse at 50% 0,#2a1c00 0,var(--desk) 70%);color:var(--ink);font:12px/1.6 "Courier New",Courier,monospace;padding:24px 12px 60px}
+.sheet{max-width:760px;margin:0 auto;background:var(--paper);padding:40px 46px;box-shadow:0 0 0 1px #0006,0 20px 60px #000c;position:relative;isolation:isolate;overflow:hidden}
+.sheet::before{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;opacity:.075;mix-blend-mode:multiply;background:url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><path d='M26 176 L100 24 L174 176' fill='none' stroke='%232a2418' stroke-width='15' stroke-linejoin='miter'/><path d='M100 128 C122 92 170 92 170 128 C170 164 122 164 100 128 C78 92 30 92 30 128 C30 164 78 164 100 128 Z' fill='none' stroke='%232a2418' stroke-width='9'/></svg>") center 46% / min(78%,520px) no-repeat}
+.top{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:3px double var(--ink);padding-bottom:8px;font-size:11px;letter-spacing:.14em;text-transform:uppercase}
+h1{font-size:20px;letter-spacing:.08em;margin:22px 0 4px;text-transform:uppercase;line-height:1.35}
+h2{font-size:11px;letter-spacing:.16em;text-transform:uppercase;margin:24px 0 5px;border-bottom:1px solid var(--ink);padding-bottom:1px}
+p,li{margin:5px 0}ol{padding-left:24px}
+[data-s]{color:var(--dim)}i{font-style:normal}.n{margin-right:.4em}
+[data-s] svg{display:inline-block;height:1.17em;margin:0;vertical-align:-.42em;overflow:visible}
+[data-s] path{fill:none;stroke:currentColor;stroke-width:.85;stroke-linecap:round;stroke-linejoin:round}
+.fine{font-size:10px;line-height:1.5}
+table{width:100%;border-collapse:collapse;font-size:12px;margin:6px 0}td{border:1px solid #2a241855;padding:3px 8px}td:first-child{width:30%}
+.ack{list-style:none;padding:0}.ack input{accent-color:var(--blue);margin-right:8px;cursor:var(--pen)}
+.field{display:flex;gap:10px;align-items:baseline;margin:14px 0}
+.field label{white-space:nowrap}
+.field input{flex:1;font:inherit;background:none;border:0;border-bottom:1px solid var(--ink);color:var(--blue);padding:2px 4px;outline:none}
+.sigrow{position:relative;margin-top:6px}
+.sig{position:relative;border:1px dashed var(--ink);background:#f3ecd6;height:150px;width:380px;max-width:100%}
+.sig canvas{width:100%;height:100%;display:block;cursor:var(--pen);touch-action:none}
+.sig .x{position:absolute;left:12px;bottom:34px;font-size:20px;color:var(--faint);pointer-events:none}
+.sig .line{position:absolute;left:34px;right:12px;bottom:30px;border-bottom:1px solid var(--ink);pointer-events:none}
+.row{display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap}
+button{font:bold 12px "Courier New",monospace;letter-spacing:.1em;text-transform:uppercase;padding:9px 16px;border:2px solid var(--ink);background:none;color:var(--ink);cursor:pointer}
+button:hover:not(:disabled){background:var(--ink);color:var(--paper)}
+button:disabled{opacity:.35;cursor:not-allowed}
+.small{font-size:10px;color:var(--faint);text-transform:uppercase;letter-spacing:.06em}
+.stamp{display:none;position:absolute;z-index:3;pointer-events:none;left:416px;top:14px;width:124px;height:124px;border:4.5px solid var(--red);color:var(--red);text-align:center;transform:rotate(-12deg);mix-blend-mode:multiply;opacity:.85}
+.stamp::after{content:"";position:absolute;inset:6px;border:1.5px solid var(--red)}
+.stamp svg{display:block;width:74px;height:74px;margin:11px auto 0}
+.stamp small{display:block;font-size:10px;letter-spacing:.06em;line-height:1;margin-top:5px;text-transform:uppercase}
+.done .stamp{display:block;animation:thud .35s ease-out}
+@keyframes thud{from{transform:rotate(-12deg) scale(2.2);opacity:0}to{transform:rotate(-12deg) scale(1);opacity:.85}}
+#after{display:none}.done #after{display:block}.done #pre .row{display:none}.done #pre input,.done .sig canvas{pointer-events:none}.done .sig canvas{cursor:default}
+@media(max-width:700px){.stamp{left:auto;right:8px;top:-22px}}
+@media(max-width:560px){.sheet{padding:26px 18px}h1{font-size:17px}}
+</style>
+$GODOT_HEAD_INCLUDE
+</head><body>
+<canvas id="canvas">Your browser does not support the canvas tag.</canvas>
+<div id="status"><span>REPORTING FOR SHIFT...</span><progress id="bar"></progress><div id="note"></div></div>
+<div id="contract">
+<main class="sheet" id="sheet">
+<div class="top"><span>Infinity A &middot; Shipping Division</span><span data-s="2"></span></div>
+<h1>Application &amp; Contract of Employment</h1>
+<p class="fine" data-s="19"></p>
+
+<h2>1. Position</h2>
+<p><i data-s="14"></i> Infinity seeks one Crane Operator. <i data-s="16"></i></p>
+
+<h2>2. Duties</h2>
+<p><i data-s="11"></i> Shift packages between designated points. <i data-s="24"></i></p>
+
+<h2 data-n="3." data-s="2"></h2>
+<p><i data-s="22"></i> Directives are carried out as given, and are not to be questioned. <i data-s="30"></i></p>
+<h2 data-n="4." data-s="1"></h2>
+<p><i data-s="19"></i> Any disobedience forfeits wages for the period. <i data-s="27"></i></p>
+<h2 data-n="5." data-s="2"></h2>
+<p data-s="59"></p>
+
+<h2 data-n="6." data-s="2"></h2>
+<p data-s="35"></p>
+<div id="pre">
+<div class="field"><label for="nm">Full name (print):</label><input id="nm" maxlength="40" autocomplete="off" placeholder="Applicant name"></div>
+<div class="sigrow"><div class="sig"><canvas id="pad"></canvas><span class="x">&times;</span><span class="line"></span></div>
+<div class="stamp"><svg viewBox="0 0 200 200" aria-hidden="true"><path d="M26 176 L100 24 L174 176" fill="none" stroke="currentColor" stroke-width="15" stroke-linejoin="miter"/><path d="M100 128 C122 92 170 92 170 128 C170 164 122 164 100 128 C78 92 30 92 30 128 C30 164 78 164 100 128 Z" fill="none" stroke="currentColor" stroke-width="9"/></svg><small id="stampd"></small></div></div>
+<div class="row"><button id="clr" type="button">Clear</button><button id="go" type="button" disabled>Submit application</button><span class="small" id="msg"></span></div>
+</div>
+<div id="after">
+<p><b>Application received.</b> Operator: <span id="who"></span>. Employee no. <span id="eno"></span>. Effective: <span id="when"></span>. Report for shift.</p>
+<div class="row"><button type="button" id="play">Clock in &rarr;</button><button type="button" id="again">Withdraw application</button></div>
+</div>
+<p class="fine" style="margin-top:26px" data-s="40"></p>
+</main>
+</div>
+<script>
+// Browsers keep an AudioContext "suspended" unless it was made or resumed during a click. The engine downloads after the
+// Clock-in click and can finish too late, so every context it makes is remembered and resumed on the next click/key/touch.
+(function(){const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;const all=[];
+class C extends AC{constructor(...a){super(...a);all.push(this)}}
+window.AudioContext=C;window.webkitAudioContext=C;
+const wake=()=>all.forEach(c=>{if(c.state!=="running")c.resume().catch(()=>{})});
+["pointerdown","mousedown","touchstart","keydown","click"].forEach(t=>window.addEventListener(t,wake,true));
+window.__wakeAudio=wake;setInterval(wake,1500);})();
+</script>
+<script src="$GODOT_URL"></script>
+<script>
+const GODOT_CONFIG=$GODOT_CONFIG;
+const engine=new Engine(GODOT_CONFIG);
+function startGame(){
+const st=document.getElementById("status"),bar=document.getElementById("bar"),note=document.getElementById("note");
+const miss=(typeof Engine.getMissingFeatures==="function")?Engine.getMissingFeatures():[];
+st.style.display="flex";
+if(miss.length){bar.style.display="none";note.textContent="This browser cannot run the game: "+miss.join(", ");return}
+engine.startGame({onProgress:(c,t)=>{if(c>0&&t>0){bar.value=c;bar.max=t}else{bar.removeAttribute("value");bar.removeAttribute("max")}}})
+.then(()=>{st.style.display="none"},e=>{bar.style.display="none";note.textContent="Failed to start: "+e});
+}
+
+// Scribbles stand in for text nobody reads. Any element with data-s="N" gets N scribbled words (data-n adds a number first). Same every load.
+function rng(a){return()=>{a|=0;a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+function scr(r){const n=2+(r()*7|0),u=4.8+r()*.8,B=9,xh=5.2*(.9+r()*.2);let d="M0 "+B,x=0;
+for(let i=0;i<n;i++){const q=r(),e=x+u*(.8+r()*.4);
+if(q<.4)d+=" Q"+((x+e)/2).toFixed(1)+" "+(B-xh*1.7).toFixed(1)+" "+e.toFixed(1)+" "+B;
+else if(q<.65)d+=" Q"+((x+e)/2).toFixed(1)+" "+(B+xh*.7).toFixed(1)+" "+e.toFixed(1)+" "+B;
+else if(q<.8)d+=" C"+(x+u*1.5).toFixed(1)+" "+(B-xh*2.2).toFixed(1)+" "+(x-u*.5).toFixed(1)+" "+(B-xh*2.2).toFixed(1)+" "+e.toFixed(1)+" "+B;
+else if(q<.92)d+=" L"+(x+u*.35).toFixed(1)+" "+(B-xh*(1.9+r()*.5)).toFixed(1)+" Q"+(x+u*.7).toFixed(1)+" "+(B-xh*.3).toFixed(1)+" "+e.toFixed(1)+" "+B;
+else d+=" Q"+(x+u*.3).toFixed(1)+" "+(B+xh*1.1).toFixed(1)+" "+(x+u*.6).toFixed(1)+" "+(B+xh*.6).toFixed(1)+" T"+e.toFixed(1)+" "+B;
+x=e}
+return'<svg viewBox="0 0 '+x.toFixed(1)+' 14" style="width:'+(x/12).toFixed(2)+'em"><path d="'+d+'"/></svg> '}
+function fill(){document.querySelectorAll("[data-s]").forEach((el,k)=>{const r=rng(k*7919+13);let h=el.dataset.n?'<span class="n">'+el.dataset.n+'</span>':"";
+for(let i=0;i<+el.dataset.s;i++)h+=scr(r);el.innerHTML=h;el.setAttribute("aria-hidden","true")})}
+const $=id=>document.getElementById(id),pad=$("pad"),ctx=pad.getContext("2d");
+let ink=0,down=false,last=null,mid=null,lw=2.9,lt=0;
+function fit(){if($("sheet").classList.contains("done"))return;const r=pad.getBoundingClientRect(),d=devicePixelRatio||1;pad.width=r.width*d;pad.height=r.height*d;ctx.setTransform(d,0,0,d,0,0);ctx.lineWidth=2.9;ctx.lineCap=ctx.lineJoin="round";ctx.strokeStyle=ctx.fillStyle="#1b2f7a";ink=0;check()}
+function pt(e){const r=pad.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top]}
+// The ink follows the light pen's: curves through the midpoints of the samples, a line that thins as the pen speeds up.
+pad.addEventListener("pointerdown",e=>{down=true;last=mid=pt(e);lw=2.9;lt=e.timeStamp;pad.setPointerCapture(e.pointerId);ctx.beginPath();ctx.arc(last[0],last[1],1.5,0,7);ctx.fill()});
+pad.addEventListener("pointermove",e=>{if(!down)return;
+for(const ev of (e.getCoalescedEvents?e.getCoalescedEvents():[e])){const p=pt(ev),d=Math.hypot(p[0]-last[0],p[1]-last[1]);if(d<1.5)continue;
+const v=d/Math.max(1,ev.timeStamp-lt)*1000;lt=ev.timeStamp;lw+=((2.9-1.4*Math.min(1,v/1500))-lw)*.3;ctx.lineWidth=lw;
+const m=[(last[0]+p[0])/2,(last[1]+p[1])/2];ctx.beginPath();ctx.moveTo(mid[0],mid[1]);ctx.quadraticCurveTo(last[0],last[1],m[0],m[1]);ctx.stroke();ink+=d;mid=m;last=p}
+check()});
+function lift(){if(!down)return;down=false;ctx.lineWidth=lw;ctx.beginPath();ctx.moveTo(mid[0],mid[1]);ctx.lineTo(last[0],last[1]);ctx.stroke()}
+["pointerup","pointercancel"].forEach(t=>pad.addEventListener(t,lift));
+function check(){const n=$("nm").value.trim().length>1,s=ink>80;$("go").disabled=!(n&&s);
+$("msg").textContent=!n?"Name missing":!s?"Signature missing":"Ready"}
+$("clr").onclick=()=>{ctx.clearRect(0,0,pad.width,pad.height);ink=0;check()};
+$("nm").oninput=check;addEventListener("resize",fit);
+// The in-world date of the first shift (keep in step with GAME_YEAR / MONTH / DAY in tuning.gd).
+const GAME_DATE="5 November 1984";
+$("go").onclick=()=>{const d=GAME_DATE;
+const nm=$("nm").value.trim();let h=2166136261;for(const c of nm.toLowerCase()){h^=c.charCodeAt(0);h=Math.imul(h,16777619)>>>0}
+const no="IA-"+String(h%100000).padStart(5,"0");window.OPERATOR_NAME=nm;window.OPERATOR_NO=no;
+$("who").textContent=nm;$("eno").textContent=no;$("when").textContent=d;$("stampd").textContent=d;$("nm").readOnly=true;$("sheet").classList.add("done")};
+$("again").onclick=()=>{$("sheet").classList.remove("done");$("nm").readOnly=false;$("nm").value="";fit()};
+fill();
+fit();
+$("play").onclick=()=>{$("contract").style.display="none";startGame();if(window.__wakeAudio)window.__wakeAudio()};
+</script></body></html>
