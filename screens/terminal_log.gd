@@ -168,6 +168,21 @@ func _ensure_rows() -> void:
 		_rows.append({"k": "t", "text": line, "col": d["col"]})
 	_clamp_scroll()
 
+func row_count(txt: String) -> int:
+	var f := _font()
+	var avail := size.x - PAD * 2.0
+	var n := 1
+	var line := ""
+	for w in txt.split(" "):
+		var word: String = w
+		var trial := word if line == "" else line + " " + word
+		if line != "" and f.get_string_size(trial, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x > avail:
+			n += 1
+			line = word
+		else:
+			line = trial
+	return n
+
 func scroll_by(rows: int) -> void:
 	scroll += rows
 	_clamp_scroll()

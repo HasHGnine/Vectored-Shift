@@ -13,6 +13,8 @@ var note := ""
 var centered := false
 var _t := 0.0
 var _first := 0
+var _free := false
+var _last_sel := -1
 
 
 func _process(delta: float) -> void:
@@ -71,7 +73,13 @@ func _view() -> Array:
 	if rows.is_empty():
 		return [fs, stack, PackedFloat32Array()]
 	sel = clampi(sel, 0, rows.size() - 1)
+	if sel != _last_sel:
+		_last_sel = sel
+		_free = false
 	_first = clampi(_first, 0, rows.size() - 1)
+	if _free:
+		_first = clampi(_first, 0, _max_first(fs, stack))
+		return [fs, stack, _ys_from(_first, fs, stack)]
 	if sel < _first:
 		_first = sel
 	while true:
@@ -80,6 +88,54 @@ func _view() -> Array:
 			break
 		_first += 1
 	return [fs, stack, _ys_from(_first, fs, stack)]
+
+
+func _max_first(fs: int, stack: bool) -> int:
+	var f := 0
+	while f < rows.size() - 1 and f + _ys_from(f, fs, stack).size() < rows.size():
+		f += 1
+	return f
+
+
+func overflows() -> bool:
+	if rows.is_empty():
+		return false
+	var v := _view()
+	var ys: PackedFloat32Array = v[2]
+	return _first > 0 or _first + ys.size() < rows.size()
+
+
+func scroll_by(d: int) -> void:
+	if rows.is_empty():
+		return
+	var fs := _fs()
+	_view()
+	_free = true
+	_first = clampi(_first + d, 0, _max_first(fs, _stack(fs)))
+	queue_redraw()
+
+
+func _bar_geom() -> Array:
+	var fs := _fs()
+	var top := _top(fs) - float(fs) * 1.0
+	return [size.x - _lx() + float(fs) * 1.1, top, maxf(10.0, _bottom(fs) - top)]
+
+
+func bar_hit(p: Vector2) -> bool:
+	if not overflows():
+		return false
+	var g := _bar_geom()
+	return absf(p.x - float(g[0])) <= 16.0 and p.y >= float(g[1]) - 8.0 and p.y <= float(g[1]) + float(g[2]) + 8.0
+
+
+func bar_set(y: float) -> void:
+	var fs := _fs()
+	var stack := _stack(fs)
+	var g := _bar_geom()
+	var frac := clampf((y - float(g[1])) / float(g[2]), 0.0, 1.0)
+	_free = true
+	_first = clampi(roundi(frac * float(_max_first(fs, stack))), 0, _max_first(fs, stack))
+	queue_redraw()
 
 
 func _ys_from(first: int, fs: int, stack: bool) -> PackedFloat32Array:

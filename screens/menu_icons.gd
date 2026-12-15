@@ -4,8 +4,8 @@ extends Control
 
 var font: Font = null
 var colors: Array = [Color("ffb000"), Color("ffb000"), Color("3a86ff"), Color("52b788"), Color("e63946"), Color("ffb000"), Color("ffb000"),
-	Color("3a86ff"), Color("ffb000"), Color("e63946"), Color("52b788"), Color("ffb000")]
-var labels: Array = ["RESUME", "SAVE", "BINDINGS", "AUDIO", "QUIT", "PHOSPHOR", "CREDITS", "ON THE CLOCK", "OFF THE MANIFEST", "TERMINATED", "CLEAN EXIT", "ENDINGS"]
+	Color("3a86ff"), Color("ffb000"), Color("e63946"), Color("52b788"), Color("ffb000"), Color("e63946"), Color("ffb000")]
+var labels: Array = ["RESUME", "SAVE", "BINDINGS", "AUDIO", "QUIT", "PHOSPHOR", "CREDITS", "ON THE CLOCK", "OFF THE MANIFEST", "TERMINATED", "CLEAN EXIT", "ENDINGS", "RESET DATA", "TRAINING"]
 var locked := false
 var flash := 0.0
 var level := 1.0
@@ -31,7 +31,7 @@ func _f() -> Font:
 
 func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.03, 0.02, 0.0))
-	var i := clampi(kind, 0, 11)
+	var i := clampi(kind, 0, 13)
 	var base: Color = colors[i]
 	var c := Vector2(size.x * 0.5, size.y * 0.42)
 	var cell := minf(size.x, size.y)
@@ -66,6 +66,8 @@ func _draw() -> void:
 			9: _cuffs(c, u, col)
 			10: _money_bag(c, u, col)
 			11: _ending_list(c, u, col)
+			12: _erase_data(c, u, col)
+			13: _training(c, u, col)
 	var fs := clampi(int(cell / 14.0), 14, 30)
 	var text := str(labels[i])
 	if is_ending and locked:
@@ -271,3 +273,53 @@ func _ending_list(c: Vector2, u: float, col: Color) -> void:
 		else:
 			draw_rect(box, col, false, 2.5)
 		draw_line(Vector2(box.end.x + u * 0.35, y), Vector2(r.end.x - u * 0.4 - (u * 0.5 if k == 1 else 0.0), y), Color(col, col.a * (0.9 if k < 2 else 0.4)), 3.0)
+
+
+func _half_oval(p: Vector2, rx: float, ry: float, col: Color, w: float) -> void:
+	var pts := PackedVector2Array()
+	for k in 13:
+		var ang := PI * float(k) / 12.0
+		pts.append(p + Vector2(cos(ang) * rx, sin(ang) * ry))
+	draw_polyline(pts, col, w)
+
+
+func _erase_data(c: Vector2, u: float, col: Color) -> void:
+	var rx := u * 1.5
+	var ry := u * 0.5
+	var top := c.y - u * 1.25
+	var bot := c.y + u * 1.25
+	var body := Rect2(Vector2(c.x - rx, top), Vector2(rx * 2.0, bot - top))
+	draw_rect(body, Color(col, col.a * 0.12))
+	draw_line(Vector2(c.x - rx, top), Vector2(c.x - rx, bot), col, 4.0)
+	draw_line(Vector2(c.x + rx, top), Vector2(c.x + rx, bot), col, 4.0)
+	_half_oval(Vector2(c.x, bot), rx, ry, col, 4.0)
+	for k in 2:
+		_half_oval(Vector2(c.x, top + (bot - top) * float(k + 1) / 3.0), rx, ry, Color(col, col.a * 0.8), 3.0)
+	_oval(Vector2(c.x, top), rx, ry, col, 4.0)
+	var a0 := c + Vector2(u * 1.9, -u * 1.6)
+	var a1 := c + Vector2(-u * 1.9, u * 1.6)
+	draw_line(a0, a1, Color(0.03, 0.02, 0.0), 11.0)
+	draw_line(a0, a1, col, 5.0)
+
+
+func _training(c: Vector2, u: float, col: Color) -> void:
+	var diamond := PackedVector2Array([c + Vector2(0.0, -u * 1.45), c + Vector2(u * 2.0, -u * 0.55), c + Vector2(0.0, u * 0.35), c + Vector2(-u * 2.0, -u * 0.55)])
+	draw_colored_polygon(diamond, Color(col, col.a * 0.16))
+	draw_polyline(PackedVector2Array([diamond[0], diamond[1], diamond[2], diamond[3], diamond[0]]), col, 4.0)
+	var base := PackedVector2Array()
+	base.append(c + Vector2(-u * 1.1, -u * 0.05))
+	base.append(c + Vector2(-u * 1.1, u * 0.55))
+	for k in 9:
+		var t := float(k) / 8.0
+		base.append(c + Vector2(lerpf(-u * 1.1, u * 1.1, t), u * 0.55 + sin(t * PI) * u * 0.5))
+	base.append(c + Vector2(u * 1.1, -u * 0.05))
+	draw_polyline(base, col, 3.5)
+	var tx := c.x + u * 1.65
+	draw_line(Vector2(tx, c.y - u * 0.35), Vector2(tx, c.y + u * 0.55), Color(col, col.a * 0.9), 3.0)
+	draw_circle(Vector2(tx, c.y + u * 0.7), u * 0.17, col)
+	var bc := c + Vector2(u * 2.05, u * 1.7)
+	var br := u * 0.55
+	draw_circle(bc, br + u * 0.3, Color(0.03, 0.02, 0.0))
+	draw_arc(bc, br, -PI * 0.5, PI * 1.05, 24, col, 3.5)
+	var tip := bc + Vector2(0.0, -br)
+	draw_colored_polygon(PackedVector2Array([tip + Vector2(u * 0.34, 0.0), tip + Vector2(-u * 0.02, -u * 0.26), tip + Vector2(-u * 0.02, u * 0.26)]), col)

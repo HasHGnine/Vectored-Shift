@@ -23,7 +23,11 @@ var hover := ""
 var note := ""
 var note_bad := false
 var paused := false
+var tutorial := false
+var tut_col := Color("7ff0ff")
 var can_pay := false
+var coords_on := false
+var coord_rows: Array = []
 
 var pen_strokes: Array = []
 var _active_pen_pts := PackedVector2Array()
@@ -122,6 +126,29 @@ func _draw_stroke(pts: PackedVector2Array, col: Color, w: float) -> void:
 	draw_polyline(pts, col, w, true)
 
 
+func set_coords(on: bool, rows: Array) -> void:
+	if on == coords_on and rows == coord_rows:
+		return
+	coords_on = on
+	coord_rows = rows.duplicate()
+	queue_redraw()
+
+
+func set_tut_col(c: Color) -> void:
+	if c == tut_col:
+		return
+	tut_col = c
+	if tutorial:
+		queue_redraw()
+
+
+func set_tutorial(on: bool) -> void:
+	tutorial = on
+	if on:
+		focused = false
+	queue_redraw()
+
+
 func set_paused(on: bool) -> void:
 	paused = on
 	if on:
@@ -203,6 +230,8 @@ func _process(delta: float) -> void:
 		if _note_t <= 0.0:
 			note = ""
 			queue_redraw()
+	if tutorial:
+		queue_redraw()
 	if _press_t > 0.0:
 		_press_t -= delta
 		if _press_t <= 0.0:
@@ -223,6 +252,8 @@ func _money(v: int) -> String:
 
 
 func _slip_rows() -> int:
+	if coords_on and not coord_rows.is_empty():
+		return coord_rows.size()
 	if slip.is_empty():
 		return 1
 	return 6 if int(slip.get("fine", 0)) > 0 else 5
@@ -273,6 +304,30 @@ func _draw() -> void:
 		var py := size.y * 0.5 + float(pfs) * 0.35
 		draw_string(f, Vector2(0.0, py), "GAME PAUSED", HORIZONTAL_ALIGNMENT_CENTER, size.x, pfs, ink_bright)
 		return
+	if tutorial:
+		var tfs := maxi(_fs, 16)
+		var showing := coords_on and not coord_rows.is_empty()
+		var ty := size.y * 0.5 + float(tfs) * 0.35
+		if showing:
+			ty = PAD_Y + float(tfs) * 1.0
+		if int(float(Time.get_ticks_msec()) / 550.0) % 2 == 0:
+			draw_string(f, Vector2(0.0, ty), "TUTORIAL IN PROGRESS", HORIZONTAL_ALIGNMENT_CENTER, size.x, tfs, tut_col)
+		if showing:
+			var dy := ty + _lh * 0.75
+			var dx := PAD_X
+			while dx <= size.x - PAD_X:
+				draw_circle(Vector2(dx, dy), 1.4, Color(tut_col, 0.8))
+				dx += 9.0
+			var ry := dy + _lh * 0.45
+			for r in coord_rows:
+				var row: Array = r
+				_row(ry, String(row[0]), String(row[1]), ink_bright if bool(row[2]) else ink)
+				ry += _lh
+		for item in pen_strokes:
+			_draw_stroke(item["pts"], item["col"], item["w"])
+		if _active_pen_pts.size() >= 2:
+			_draw_stroke(_smooth(_active_pen_pts), _active_pen_col, _active_pen_w)
+		return
 	var y := PAD_Y
 	_row(y, "DEBT OWED", _money(debt), ink_bright)
 	y += _lh
@@ -280,7 +335,12 @@ func _draw() -> void:
 	y += _lh
 	_rule(y + _lh * 0.35)
 	y += _lh * 0.7
-	if slip.is_empty():
+	if coords_on and not coord_rows.is_empty():
+		for r in coord_rows:
+			var row: Array = r
+			_row(y, String(row[0]), String(row[1]), ink_bright if bool(row[2]) else ink)
+			y += _lh
+	elif slip.is_empty():
 		_row(y, "NO PAYSLIP FILED", "", ink_dim)
 	else:
 		_row(y, "INTEREST (%d%%)" % interest_pct, "+" + _money(int(slip["interest"])), ink)

@@ -2,6 +2,9 @@ class_name DotScreen
 extends Control
 
 
+signal view_changed
+
+
 var level := 0
 var view_level := 0
 var view_off := Vector2.ZERO
@@ -49,6 +52,16 @@ var fade_reach := 0.95
 var fade_hold := 0.5
 var font: Font = null
 var pen_strokes := {}
+var tut_mode := ""
+var tut_x := Vector3i.ZERO
+var tut_o := Vector3i.ZERO
+var tut_legs: Array = []
+var tut_cols: Array = []
+var tut_col := Color("7ff0ff")
+const COVER_STEP := 0.16
+var _cover := {}
+var _cover_live := {}
+var _cover_sig := ""
 var _active_pen_level := -1
 var _active_pen_pts := PackedVector2Array()
 var _active_pen_col := Color("7cf7b8")
@@ -134,17 +147,24 @@ func _process(delta: float) -> void:
 	if flash > 0.0:
 		flash = maxf(0.0, flash - delta * 3.0)
 		queue_redraw()
-	if view_level == level:
+	if view_level == level or tut_mode != "":
 		queue_redraw()
 
 func follow() -> void:
+	var changed := view_level != level
 	view_level = level
 	view_off = Vector2.ZERO
 	queue_redraw()
+	if changed:
+		view_changed.emit()
 
 func step_view(d: int) -> void:
-	view_level = clampi(view_level + d, 0, levels - 1)
+	var nl := clampi(view_level + d, 0, levels - 1)
+	var changed := nl != view_level
+	view_level = nl
 	queue_redraw()
+	if changed:
+		view_changed.emit()
 
 func pan(rel: Vector2) -> void:
 	if fit:
@@ -376,6 +396,7 @@ func _draw() -> void:
 				draw_arc(p, rr + 6.0, 0.0, TAU, 28, pcol, 2.0)
 				draw_circle(p, 2.5, pcol)
 
+	_draw_tutorial()
 	_draw_pen_strokes(g)
 
 	if show_edge:
@@ -482,3 +503,185 @@ func _draw_ghost(g: Rect2) -> void:
 		var q2 := _to_screen(Vector2(float(c4.x), float(c4.z)))
 		if _in_g(g, q2, 3.0):
 			draw_circle(q2, 3.5, Color(0.4, 1.0, 0.6, 0.9))
+
+func _halo_col() -> Color:
+	return Color(0.02, 0.015, 0.0, 0.92)
+
+func _leg_col(i: int) -> Color:
+	if i < tut_cols.size():
+		return tut_cols[i]
+	return tut_col
+
+func _cover_key(p: Vector2) -> Vector2i:
+	return Vector2i(floori(p.x / COVER_STEP), floori(p.y / COVER_STEP))
+
+func _cover_add(d: Dictionary, pts: PackedVector2Array) -> void:
+	for i in pts.size():
+		var p := pts[i]
+		d[_cover_key(p)] = true
+		if i > 0:
+			var q := pts[i - 1]
+			var n := int(ceil(p.distance_to(q) / 0.08))
+			for k in range(1, n):
+				d[_cover_key(q.lerp(p, float(k) / float(n)))] = true
+
+func _cover_refresh() -> void:
+	var list: Array = pen_strokes.get(view_level, [])
+	var sig := "%d|%d" % [view_level, list.size()]
+	if sig != _cover_sig:
+		_cover_sig = sig
+		_cover = {}
+		for item in list:
+			_cover_add(_cover, item["pts"])
+	_cover_live = {}
+	if _active_pen_level == view_level and _active_pen_pts.size() >= 2:
+		_cover_add(_cover_live, _active_pen_pts)
+
+func _covered_at(p: Vector2, cc: Vector2) -> bool:
+	var gp := Vector2(cc.x + (p.x - size.x * 0.5) / maxf(cell_x, 1.0), cc.y - (p.y - size.y * 0.5) / maxf(cell, 1.0))
+	var k := _cover_key(gp)
+	for dx in range(-1, 2):
+		for dz in range(-1, 2):
+			var kk := Vector2i(k.x + dx, k.y + dz)
+			if _cover.has(kk) or _cover_live.has(kk):
+				return true
+	return false
+
+func _draw_tutorial() -> void:
+	if tut_mode == "":
+		return
+	var pulse := 0.5 + 0.5 * sin(float(Time.get_ticks_msec()) * 0.007)
+	var col := Color(tut_col, 0.55 + 0.45 * pulse)
+	if (tut_mode == "x" or tut_mode == "o") and (tut_x if tut_mode == "x" else tut_o).y == view_level:
+		var mark := tut_x if tut_mode == "x" else tut_o
+		var c2 := _to_screen(Vector2(float(mark.x), float(mark.z)))
+		var rad := cell * 0.42
+		draw_arc(c2, rad, 0.0, TAU, 32, _halo_col(), 8.0)
+		for i in range(0, 16, 2):
+			var a0 := TAU * float(i) / 16.0
+			draw_arc(c2, rad, a0, a0 + TAU / 16.0, 6, col, 3.5)
+	elif tut_mode == "route":
+		_cover_refresh()
+		for li in tut_legs.size():
+			_draw_leg(tut_legs[li], _leg_col(li))
+
+func _lane_pts(run: Array, off: float) -> PackedVector2Array:
+	var sp := PackedVector2Array()
+	for c in run:
+		var cv: Vector3i = c
+		sp.append(_to_screen(Vector2(float(cv.x), float(cv.z))))
+	var out := PackedVector2Array()
+	var n := sp.size()
+	for i in n:
+		var n0 := Vector2.ZERO
+		var n1 := Vector2.ZERO
+		if i > 0:
+			var d0 := (sp[i] - sp[i - 1]).normalized()
+			n0 = Vector2(-d0.y, d0.x)
+		if i < n - 1:
+			var d1 := (sp[i + 1] - sp[i]).normalized()
+			n1 = Vector2(-d1.y, d1.x)
+		var nn := n0 + n1
+		if n0 == Vector2.ZERO or n1 == Vector2.ZERO:
+			out.append(sp[i] + nn * off)
+		else:
+			out.append(sp[i] + nn * off / maxf(1.0 + n0.dot(n1), 0.35))
+	return out
+
+func _dash_line(pts: PackedVector2Array, col: Color, w: float, dash: float, gap: float, phase: float, cc: Vector2) -> void:
+	var period := dash + gap
+	var cum := 0.0
+	for i in range(1, pts.size()):
+		var a := pts[i - 1]
+		var b := pts[i]
+		var l := a.distance_to(b)
+		if l < 0.001:
+			continue
+		var dv := (b - a) / l
+		var k0 := int(floor((cum - phase) / period)) - 1
+		var k1 := int(floor((cum + l - phase) / period)) + 1
+		for k in range(k0, k1 + 1):
+			var ds := phase + float(k) * period
+			var de := ds + dash
+			var s0 := maxf(ds, cum)
+			var s1 := minf(de, cum + l)
+			if s1 - s0 > 0.4 and not _covered_at(a + dv * ((s0 + s1) * 0.5 - cum), cc):
+				draw_line(a + dv * (s0 - cum), a + dv * (s1 - cum), col, w)
+		if i > 1 and fposmod(cum - phase, period) < dash and not _covered_at(a, cc):
+			draw_circle(a, w * 0.5, col)
+		cum += l
+
+func _arrow_head(at: Vector2, dir: Vector2, col: Color) -> void:
+	var nv := Vector2(-dir.y, dir.x)
+	var tip := at + dir * 7.0
+	var l := at - dir * 5.0 + nv * 5.5
+	var r := at - dir * 5.0 - nv * 5.5
+	var grow := 2.2
+	draw_colored_polygon(PackedVector2Array([tip + dir * grow, l - dir * grow + nv * grow, r - dir * grow - nv * grow]), _halo_col())
+	draw_colored_polygon(PackedVector2Array([tip, l, r]), col)
+
+func _level_marker(c: Vector3i, up: bool, col: Color, pulse: float) -> void:
+	var q := _to_screen(Vector2(float(c.x), float(c.z)))
+	var rad := cell * (0.36 + 0.06 * pulse)
+	draw_arc(q, rad, 0.0, TAU, 32, _halo_col(), 7.0)
+	draw_arc(q, rad, 0.0, TAU, 32, col, 3.0)
+	var k := -1.0 if up else 1.0
+	var tip := q + Vector2(0.0, 6.5 * k)
+	var l := q + Vector2(-6.0, -4.0 * k)
+	var r := q + Vector2(6.0, -4.0 * k)
+	draw_colored_polygon(PackedVector2Array([tip + Vector2(0.0, 2.0 * k), l + Vector2(-2.0, -2.0 * k), r + Vector2(2.0, -2.0 * k)]), _halo_col())
+	draw_colored_polygon(PackedVector2Array([tip, l, r]), col)
+
+func _draw_leg(leg: Array, col: Color) -> void:
+	if leg.size() < 2:
+		return
+	var t := float(Time.get_ticks_msec()) * 0.001
+	var pulse := 0.5 + 0.5 * sin(t * 5.0)
+	var off := clampf(cell * 0.13, 3.0, 6.0)
+	var phase := t * 24.0
+	var run: Array = []
+	for i in leg.size():
+		var c: Vector3i = leg[i]
+		if c.y == view_level:
+			run.append(c)
+		else:
+			_draw_run(run, col, off, phase)
+			run = []
+		if i > 0:
+			var p: Vector3i = leg[i - 1]
+			if p.y != c.y:
+				if p.y == view_level:
+					_level_marker(p, c.y > p.y, col, pulse)
+				elif c.y == view_level:
+					_level_marker(c, c.y > p.y, col, pulse)
+	_draw_run(run, col, off, phase)
+
+func _draw_run(run: Array, col: Color, off: float, phase: float) -> void:
+	if run.size() < 2:
+		return
+	var pts := _lane_pts(run, off)
+	var cc := _center()
+	var piece := PackedVector2Array()
+	for i in range(1, pts.size()):
+		var a := pts[i - 1]
+		var b := pts[i]
+		var n := maxi(1, int(ceil(a.distance_to(b) / 6.0)))
+		for k in n:
+			var p0 := a.lerp(b, float(k) / float(n))
+			var p1 := a.lerp(b, float(k + 1) / float(n))
+			if _covered_at(p0.lerp(p1, 0.5), cc):
+				if piece.size() >= 2:
+					draw_polyline(piece, _halo_col(), 8.5, true)
+				piece = PackedVector2Array()
+			else:
+				if piece.is_empty():
+					piece.append(p0)
+				piece.append(p1)
+	if piece.size() >= 2:
+		draw_polyline(piece, _halo_col(), 8.5, true)
+	_dash_line(pts, col, 3.6, 8.0, 6.0, phase, cc)
+	for i in range(1, pts.size()):
+		if i % 2 == 1 or i == pts.size() - 1:
+			var mid := (pts[i] + pts[i - 1]) * 0.5
+			if not _covered_at(mid, cc):
+				_arrow_head(mid, (pts[i] - pts[i - 1]).normalized(), col)

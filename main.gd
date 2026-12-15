@@ -2,7 +2,6 @@ extends Tuning
 
 
 const CREEP_SPEED := 0.4
-const MIX_RATE := 22050
 
 const INK := Color("ffb000")
 const INK_BRIGHT := Color("ffd370ff")
@@ -16,6 +15,7 @@ const PanelDecoScr := preload("res://controls/panel_deco.gd")
 const LogoScr := preload("res://screens/logo_screen.gd")
 const FinanceScr := preload("res://screens/finance_screen.gd")
 const TitleScr := preload("res://screens/title_card.gd")
+const TutPingScr := preload("res://screens/tutorial_ping.gd")
 const ContractScr := preload("res://screens/contract_page.gd")
 
 const PHOSPHORS := [
@@ -310,6 +310,34 @@ void fragment() {
 enum State { CLOCKING, READY, RUNNING, DONE, LOCKED }
 
 var state: State = State.CLOCKING
+
+const T_POWER := 0
+const T_COORDS := 1
+const T_LEVELS := 2
+const T_ARROWS := 3
+const T_PEN := 4
+const T_MARK_X := 5
+const T_MARK_O := 6
+const T_TRACE := 7
+const T_SAFETY := 8
+const T_TO_PACK := 9
+const T_GRAB := 10
+const T_TO_DROP := 11
+const T_RELEASE := 12
+const TUT_LAST := 12
+const TUT_PALETTE := [Color("5ae8ff"), Color("ff6fd8"), Color("a880ff"), Color("ffff3a"), Color("6dff8f")]
+const TUT_EVENT_STEP := {"power": T_POWER, "ack_coords": T_COORDS, "levels": T_LEVELS, "ack_arrows": T_ARROWS, "pen": T_PEN, "mark_x": T_MARK_X, "mark_o": T_MARK_O, "traced": T_TRACE, "start": T_SAFETY, "at_pack": T_TO_PACK, "grab": T_GRAB, "at_drop": T_TO_DROP, "release": T_RELEASE}
+var _tut := -1
+var _tut_ping: TutorialPing
+var _tut_bases := {}
+var _tut_route: Array = []
+var _tut_legs: Array = []
+var _tut_away := false
+var _tut_sd_prev := 0
+var _tut_said := {}
+var _tut_click := Vector2(-1.0, -1.0)
+var _map_block: Control
+var _fin_coord_key := ""
 const FIRST_SHIFT_NO := 1
 var shift_no := FIRST_SHIFT_NO
 var order_no := 417
@@ -516,6 +544,7 @@ var manual_btn: Control
 var _sys_busy := false
 var menu_open := false
 var _menu_busy := false
+var _bar_drag := false
 var _contract_layer: CanvasLayer
 var _contract_open := false
 var _next_btn: Button
@@ -525,12 +554,15 @@ var _menu_page := "main"
 var _menu_sel := 0
 var _menu_note := ""
 var _reset_kind := "game"
+var training_done := false
+var training_replay := false
 var _menu_list: MenuList
 var _menu_icons: MenuIcons
 var phosphor := 0
 var pen_ink := 0
 var _stroke_col := Color("7cf7b8")
 var _lamp_col := Color("ffb000")
+const SFX_FILES := ["breaker", "button", "card", "clunk", "detent", "dot", "glass", "latch", "lever", "lights", "page", "tick", "tram", "tv_on"]
 const BUS_AMB := &"Ambience"
 const BUS_FX := &"Effects"
 const BUS_PEN := &"Pen"
@@ -577,6 +609,7 @@ func _ready() -> void:
 	_apply_volumes()
 	_build_cursors()
 	_start_intro()
+	_tut_start()
 	screen.debug_view = DEBUG_VIEW
 	_new_shift(true, false)
 	if BOOT_ON:
@@ -621,6 +654,7 @@ func _power_up() -> void:
 	bezel.set_power(true, false)
 	data_meter.call("set_power", true, false)
 	_start_boot()
+	_tut_event("power")
 
 
 func _shutdown_system() -> void:
@@ -745,7 +779,6 @@ func _boot_one(svc: SubViewportContainer, text: PackedStringArray, delay: float,
 		if quiet:
 			return
 		_sfx(snd["clunk"], -9.0, 0.6)
-		_sfx(snd["thump"], -10.0, 1.4)
 		_sfx(snd["tv_on"], -12.0, 1.0 + seed_off * 0.02))
 	tw.tween_method(func(v: float) -> void: mat.set_shader_parameter("power", v), 0.0, 1.0, POWER_ON_TIME)
 
@@ -1031,15 +1064,27 @@ func _add_loops(r: RandomNumberGenerator) -> void:
 		open_cells[t] = true
 
 
+func _flat_route(a: Vector3i, b: Vector3i) -> bool:
+	if not _t_depth.has(a) or not _t_depth.has(b):
+		return false
+	for c in _tree_path(a, b):
+		if (c as Vector3i).y != a.y:
+			return false
+	return true
+
+
 func _pick_parcel(cur: Vector3i, relax: int) -> bool:
 	var r := _maze_rng
 	var min_opt := int(MIN_DELIVERY * 10.0) / (1 + relax)
 	var min_gain := int(MIN_SHORTCUT_SAVING * 10.0) * (3 - relax) / 3 if relax < 3 else 0
 	var found: Array = []
-	for sample in 12:
+	var flat := relax < 3 and _tut_wanted() and parcels_done == 0 and parcel_no <= 1
+	for sample in (60 if flat else 12):
 		var pk: Vector3i = _t_cells[r.randi_range(0, _t_cells.size() - 1)]
 		var dd := (pk - cur).abs()
 		if dd.x + dd.y + dd.z < 3:
+			continue
+		if flat and (pk.y != cur.y or not _flat_route(cur, pk)):
 			continue
 		var dj := _dijkstra(pk)
 		var dist: Dictionary = dj["dist"]
@@ -1049,6 +1094,8 @@ func _pick_parcel(cur: Vector3i, relax: int) -> bool:
 				continue
 			var opt := int(dist[dp])
 			if opt < min_opt:
+				continue
+			if flat and (dp.y != pk.y or not _flat_route(pk, dp)):
 				continue
 			var gain := _path_cost(_tree_path(pk, dp)) - opt
 			if gain < min_gain:
@@ -1372,7 +1419,8 @@ func _reset_run(clear: bool) -> void:
 	shifter.reset()
 	run_switch.go_home()
 	clamp_lever.go_home()
-	_breath.stop()
+	if _breath != null:
+		_breath.stop()
 	screen.trails = trails
 	screen.marks = marks
 	screen.carrying = false
@@ -1423,6 +1471,7 @@ func _print_orders() -> void:
 	_print_news()
 	_announce_parcel()
 	_q_call(func() -> void: state = State.READY, 0.0)
+	_q_call(_tut_orders_ready)
 
 
 func _print_news() -> void:
@@ -1565,6 +1614,7 @@ func _on_start() -> void:
 	_plan_armed = true
 	_v_armed = false
 	_set_planning(false)
+	_tut_event("start")
 
 
 func _on_stop() -> void:
@@ -1587,7 +1637,8 @@ func _end_shift(early: bool) -> void:
 	_machine_fade(false)
 	_halt()
 	_clock_on = false
-	_breath.stop()
+	if _breath != null:
+		_breath.stop()
 	_done_timer = NEXT_SHIFT_DELAY
 	run_switch.go_home()
 	var wage := parcels_done * PAY_PER_PARCEL
@@ -1625,6 +1676,7 @@ func _deliver() -> void:
 	else:
 		_next_parcel(_here())
 		_announce_parcel()
+	_tut_event("release")
 
 
 func _deliver_rogue() -> void:
@@ -1686,20 +1738,25 @@ func _finish_attach() -> void:
 			screen.carrying = true
 			_set_planning(false)
 			if _cflag("live"):
-				_breath.play()
+				if _breath != null:
+					_breath.play()
 			if not _clock_on:
 				_clock_on = true
 				_clock = 0.0
 				_tick_in = 1.0
+			_tut_event("grab")
 		else:
 			_say("CLAMP CLOSED.")
 			clamp_lever.push(-1)
+			if _tut == T_GRAB:
+				_tut_hint("clamp_empty")
 	else:
 		_sfx(snd["latch"], -2.0, 0.85)
 		carrying = false
 		screen.carrying = false
 		pack_pos = _here()
-		_breath.stop()
+		if _breath != null:
+			_breath.stop()
 		screen.pack = pack_pos
 		if pack_pos == m_drop:
 			_deliver()
@@ -1707,6 +1764,9 @@ func _finish_attach() -> void:
 			_deliver_rogue()
 		else:
 			_say("CLAMP OPEN.")
+			if _tut == T_RELEASE:
+				_tut_hint("wrong_drop")
+				_tut_show(T_GRAB, false)
 	_update_vis(true)
 
 
@@ -1720,6 +1780,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_R:
 			if _dbg_unlocked():
 				_new_shift(true, false)
+		KEY_ENTER, KEY_KP_ENTER:
+			_tut_ack()
 		KEY_P:
 			_set_planning(not planning)
 		KEY_U:
@@ -1855,6 +1917,7 @@ func _input(event: InputEvent) -> void:
 							_sfx_pen(snd["clunk"], -10.0)
 						else:
 							pen_grabbed = true
+							_tut_event("pen")
 							pen_writing = false
 							Input.use_accumulated_input = false
 							Input.mouse_mode = Input.MOUSE_MODE_HIDDEN
@@ -1869,6 +1932,7 @@ func _input(event: InputEvent) -> void:
 						return
 					elif pen_in_use:
 						return
+					_tut_click = pos if (on_term and _tut_wants_ack()) else Vector2(-1.0, -1.0)
 					_pan_drag = on_map and planning
 					_term_drag = on_term
 					_term_acc = 0.0
@@ -1887,6 +1951,10 @@ func _input(event: InputEvent) -> void:
 						_finish_pen_stroke()
 						_queue_pen_redraw()
 						return
+					if _tut_click.x >= 0.0:
+						if on_term and pos.distance_to(_tut_click) < 8.0:
+							_tut_ack()
+						_tut_click = Vector2(-1.0, -1.0)
 					_pan_drag = false
 					_term_drag = false
 			MOUSE_BUTTON_MIDDLE:
@@ -2006,6 +2074,7 @@ func _finish_pen_stroke() -> void:
 	if _pen_current_stroke.size() >= 2:
 		if pen_active_screen == "tracker" and screen != null:
 			screen.commit_active_stroke(screen.view_level)
+			_tut_stroke()
 		elif pen_active_screen == "term" and term != null:
 			term.commit_active_stroke()
 		elif pen_active_screen == "fin" and fin_term != null:
@@ -2072,6 +2141,8 @@ func _set_planning(on: bool) -> void:
 	planning = on
 	screen.planning = on
 	if not on:
+		if _tut >= T_LEVELS and _tut <= T_TRACE:
+			_tut_hint_once("planning_off")
 		if pen_grabbed or pen_active_screen != "":
 			_dock_pen()
 		screen.follow()
@@ -2083,6 +2154,9 @@ func _set_planning(on: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	if _tut >= 0:
+		_tut_tick()
+	_fin_coords_tick()
 	delta = minf(delta, 0.05)
 	_time += delta
 	_update_sway(delta)
@@ -2111,7 +2185,7 @@ func _process(delta: float) -> void:
 	if carrying and _cflag("live"):
 		_thump_in -= delta
 		if _thump_in <= 0.0:
-			_sfx(snd["thump"], -6.0, _rng.randf_range(0.8, 1.1))
+			_sfx(snd["clunk"], -8.0, _rng.randf_range(0.5, 0.7))
 			_spike += 0.1
 			_thump_in = _rng.randf_range(3.0, 7.0)
 
@@ -2140,7 +2214,7 @@ func _update_systems(delta: float) -> void:
 		heat = maxf(0.0, heat - COOL_RATE * delta)
 	if not _overheated and heat >= 100.0:
 		_overheated = true
-		_sfx(snd["alarm"], -8.0)
+		_sfx(snd["breaker"], -8.0)
 		_say("DRIVE OVERHEATED.")
 	elif _overheated and heat <= HEAT_RESUME:
 		_overheated = false
@@ -2161,7 +2235,7 @@ func _drain(amount: float) -> void:
 	var was := battery
 	battery = maxf(0.0, battery - amount)
 	if was > 0.0 and battery <= 0.0:
-		_sfx(snd["alarm"], -8.0)
+		_sfx(snd["breaker"], -8.0)
 		_say("POWER OUT.")
 	elif not _power_warned and battery <= 15.0 and was > 15.0:
 		_power_warned = true
@@ -2373,9 +2447,7 @@ func _arrive(dir: Vector2i, mag: float) -> void:
 		if not _dmg_item.is_empty():
 			term.set_item(_dmg_item, "DAMAGE LOGGED [%d]" % _dmg_parcel, COL_DOWN)
 
-	var key := "%s_%s" % [rail, _dir_name(heading)]
-	_sfx(snd[key], 0.0, _rng.randf_range(0.97, 1.03))
-	_sfx(snd["dot"], -8.0, _rng.randf_range(0.97, 1.03))
+	_sfx(snd["dot"], -4.0, _rng.randf_range(0.97, 1.03))
 	if was_coast:
 		_sfx(snd["clunk"], -8.0)
 		_spike += 0.08
@@ -2390,24 +2462,20 @@ func _arrive(dir: Vector2i, mag: float) -> void:
 			_begin_segment(heading, rail, was_fast, true)
 			_speed = carry
 			if sway:
-				_sfx(snd["creak"], -6.0)
+				_sfx(snd["tram"], -14.0, 1.3)
 	_update_vis(true)
+	_tut_arrived()
 
 
 func _hit_obstacle() -> void:
 	var impact := clampf(_speed / (1.0 / FAST_INTERVAL), 0.15, 1.0)
-	var side := "C"
-	if _seg_dir.x < 0:
-		side = "L"
-	elif _seg_dir.x > 0:
-		side = "R"
 	match _seg_obs:
 		OBS_BOX:
-			_sfx(snd["box"], lerpf(-9.0, 0.0, impact), _rng.randf_range(0.92, 1.05))
+			_sfx(snd["clunk"], lerpf(-9.0, 0.0, impact), _rng.randf_range(0.55, 0.65))
 		OBS_SCRAP:
-			_sfx(snd["scrap"], lerpf(-9.0, -1.0, impact), _rng.randf_range(0.92, 1.08))
+			_sfx(snd["clunk"], lerpf(-9.0, -1.0, impact), _rng.randf_range(1.15, 1.3))
 		_:
-			_sfx(snd["scrape_" + side], lerpf(-9.0, -1.0, impact), _rng.randf_range(0.95, 1.05))
+			_sfx(snd["clunk"], lerpf(-9.0, -1.0, impact), _rng.randf_range(0.85, 0.95))
 	screen.flash = 1.0
 	_spike += 0.12 * (0.5 + impact)
 	_rebound_from = _seg_prog
@@ -2451,7 +2519,7 @@ func _plan_with_lever(delta: float) -> void:
 		screen.step_view(1 if vv > 0 else -1)
 		bezel.view_z = screen.view_level
 		bezel.queue_redraw()
-		_sfx(snd["ratchet"], -8.0, 1.1 if vv > 0 else 0.9)
+		_sfx(snd["dot"], -6.0, 1.3 if vv > 0 else 0.75)
 
 
 func _shifter_rest() -> int:
@@ -2527,8 +2595,7 @@ func _try_hoist(dir: int) -> void:
 		return
 	var target := crane_level + dir
 	if _obstacle_at(crane_pos, target) != OBS_NONE or _gate_closed(Vector3i(crane_pos.x, target, crane_pos.y)):
-		_sfx(snd["scrape_C"], -2.0)
-		_sfx(snd["clunk"], -4.0)
+		_sfx(snd["clunk"], -2.0, 0.85)
 		screen.flash = 1.0
 		_spike += 0.12
 		_v_armed = false
@@ -2559,18 +2626,18 @@ func _finish_hoist() -> void:
 	_spill(SPILL_HOIST)
 	_step_gates()
 	_refresh_screen()
+	_tut_arrived()
 
 
 func _play_hoist(dir: int) -> void:
 	var count := maxi(3, int(_hoist_len / 0.3))
 	var gap := _hoist_len / float(count + 1)
-	_sfx(snd["creak"], -9.0, 0.7)
 	_sfx(snd["tram"], -12.0)
 	var tw := create_tween()
 	for i in count:
 		var f := float(i) / float(maxi(1, count - 1))
 		var pitch := 0.9 + 0.24 * f if dir > 0 else 1.14 - 0.24 * f
-		tw.tween_callback(func() -> void: _sfx(snd["ratchet"], -1.0, pitch))
+		tw.tween_callback(func() -> void: _sfx(snd["tick"], 0.0, pitch))
 		tw.tween_interval(gap)
 	tw.tween_callback(func() -> void: _sfx(snd["clunk"], -6.0))
 	_spike += 0.1
@@ -2582,7 +2649,7 @@ func _play_clamp() -> void:
 	_sfx(snd["lever"], -8.0, _rng.randf_range(0.95, 1.05))
 	var tw := create_tween()
 	for i in count:
-		tw.tween_callback(func() -> void: _sfx(snd["ratchet"], -4.0, 0.6))
+		tw.tween_callback(func() -> void: _sfx(snd["tick"], -2.0, 0.6))
 		tw.tween_interval(gap)
 
 
@@ -2607,7 +2674,7 @@ func _spill(amount: float) -> void:
 	tank_pct = maxf(0.0, tank_pct - amount)
 	_spike += 0.02 * amount
 	if amount >= 0.5:
-		_sfx(snd["slosh"], -12.0 + minf(amount, 6.0), _rng.randf_range(0.9, 1.1))
+		_sfx(snd["glass"], -12.0 + minf(amount, 6.0), _rng.randf_range(0.6, 0.75))
 
 
 func _halt() -> void:
@@ -2626,7 +2693,7 @@ func _halt() -> void:
 func _fail(reason: String) -> void:
 	if state == State.DONE:
 		return
-	_sfx(snd["box"], 0.0)
+	_sfx(snd["clunk"], 0.0, 0.6)
 	screen.flash = 1.0
 	_say(reason)
 	_end_shift(true)
@@ -2655,6 +2722,10 @@ func _q_rule(wait := 0.4) -> void:
 	_queue.append({"k": "u", "wait": wait})
 
 
+func _q_gap(wait := 0.0) -> void:
+	_queue.append({"k": "b", "wait": wait})
+
+
 func _q_call(c: Callable, wait := 0.0) -> void:
 	_queue.append({"k": "c", "call": c, "wait": wait})
 
@@ -2673,6 +2744,8 @@ func _run_queue(delta: float) -> void:
 		"u":
 			term.add_rule()
 			_sfx(snd["tick"], -8.0)
+		"b":
+			term.add_text("")
 		"c":
 			var c: Callable = item["call"]
 			c.call()
@@ -2773,6 +2846,7 @@ func _build_ui() -> void:
 	screen.fade_hold = MAP_FADE_HOLD
 	screen.num_base = NUMBER_FROM
 	screen.font = _terminal_font()
+	screen.view_changed.connect(_tut_on_view)
 	screen.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	screen.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var tracker_col := VBoxContainer.new()
@@ -2788,6 +2862,7 @@ func _build_ui() -> void:
 	crt_holder.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	crt_holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tracker_col.add_child(crt_holder)
+	_map_block = crt_holder
 
 	var crt_margin := MarginContainer.new()
 	crt_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3314,7 +3389,7 @@ func _pick_rogue_drop(cur: Vector3i) -> Vector3i:
 
 
 func _third_party_contact() -> void:
-	_sfx(snd["rogue_beep"], -9.0)
+	_sfx(snd["card"], -9.0, 1.5)
 	if panel_leds != null:
 		panel_leds.call("flash_err")
 
@@ -3409,6 +3484,26 @@ func _rogue_pay_row() -> String:
 		else:
 			s += look[_rng.randi() % look.length()]
 	return s
+
+
+func _fin_coords_tick() -> void:
+	if fin_term == null:
+		return
+	var on := state == State.READY or state == State.RUNNING or state == State.LOCKED
+	var key := "off"
+	if on:
+		key = "%s|%s|%s|%s" % [carrying, pack_pos, m_drop, _here()]
+	if key == _fin_coord_key:
+		return
+	_fin_coord_key = key
+	if not on:
+		fin_term.set_coords(false, [])
+		return
+	fin_term.set_coords(true, [
+		["PACKAGE", "CARRYING" if carrying else _coord_text(pack_pos), true],
+		["DROP", _coord_text(m_drop), true],
+		["CRANE", _coord_text(_here()), false],
+	])
 
 
 func _print_finance() -> void:
@@ -3547,49 +3642,22 @@ func _on_detent(level: int) -> void:
 
 
 func _build_audio() -> void:
-	snd["bridge_N"] = _to_wav(_metal_click(150.0), -0.55)
-	snd["bridge_S"] = _to_wav(_metal_click(115.0), -0.55)
-	snd["trolley_E"] = _to_wav(_metal_click(920.0, 0.07), 0.55)
-	snd["trolley_W"] = _to_wav(_metal_click(740.0, 0.07), 0.55)
-	snd["scrape_L"] = _to_wav(_scrape(), -0.8)
-	snd["scrape_C"] = _to_wav(_scrape(), 0.0)
-	snd["scrape_R"] = _to_wav(_scrape(), 0.8)
-	snd["box"] = _to_wav(_boom(), 0.0)
-	snd["scrap"] = _to_wav(_rattle(), 0.0)
-	snd["clunk"] = _to_wav(_clunk(), 0.0)
-	snd["ratchet"] = _to_wav(_metal_click(420.0, 0.06, 55.0), 0.0)
-	snd["latch"] = _to_wav(_latch(), 0.0)
-	snd["thump"] = _to_wav(_metal_click(95.0, 0.22, 16.0), 0.0)
-	snd["button"] = _to_wav(_metal_click(700.0, 0.05, 70.0), 0.0)
-	snd["detent"] = _to_wav(_metal_click(320.0, 0.04, 90.0), 0.0)
-	snd["card"] = _to_wav(_metal_click(2200.0, 0.03, 120.0), 0.0)
-	snd["dot"] = _to_wav(_metal_click(1500.0, 0.02, 160.0), 0.0)
-	snd["tick"] = _to_wav(_metal_click(1100.0, 0.025, 130.0), 0.0)
-	snd["clock"] = _to_wav(_metal_click(2600.0, 0.02, 220.0), 0.0)
-	snd["alarm"] = _to_wav(_alarm(), 0.0)
-	snd["creak"] = _to_wav(_creak(), 0.0)
-	snd["slosh"] = _to_wav(_slosh(), 0.0)
-	snd["rogue_beep"] = _to_wav(_glitch_beep(), 0.0)
-	snd["breaker"] = snd["clunk"]
-	snd["lever"] = snd["latch"]
-	snd["tram"] = snd["creak"]
-	snd["glass"] = snd["tick"]
-	snd["page"] = snd["tick"]
-	snd["tv_on"] = snd["thump"]
-	snd["lights"] = snd["clunk"]
-	_override_sounds()
+	for key in SFX_FILES:
+		snd[key] = _load_sample(key)
 	_build_echo_bus()
 	_build_music()
 
-	_hum_player = AudioStreamPlayer.new()
-	_hum_player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
-	_hum_player.stream = _bed("hum", _to_wav(_hum(), 0.0, true))
-	_hum_player.volume_db = -60.0
-	_hum_player.bus = BUS_AMB
-	add_child(_hum_player)
-	_hum_player.play()
+	var hum_stream := _bed("hum")
+	if hum_stream != null:
+		_hum_player = AudioStreamPlayer.new()
+		_hum_player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+		_hum_player.stream = hum_stream
+		_hum_player.volume_db = -60.0
+		_hum_player.bus = BUS_AMB
+		add_child(_hum_player)
+		_hum_player.play()
 
-	var amb_stream := _bed("ambience", null)
+	var amb_stream := _bed("ambience")
 	if amb_stream != null:
 		_amb_player = AudioStreamPlayer.new()
 		_amb_player.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
@@ -3599,7 +3667,7 @@ func _build_audio() -> void:
 		add_child(_amb_player)
 		_amb_player.play()
 
-	var mach_stream := _bed("machine", null)
+	var mach_stream := _bed("machine")
 	if mach_stream != null:
 		_machine = AudioStreamPlayer.new()
 		_machine.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
@@ -3608,19 +3676,23 @@ func _build_audio() -> void:
 		_machine.bus = BUS_AMB
 		add_child(_machine)
 
-	_breath = AudioStreamPlayer.new()
-	_breath.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
-	_breath.stream = _bed("breath", _to_wav(_breathing(), 0.0, true))
-	_breath.volume_db = -16.0
-	_breath.bus = BUS_FX
-	add_child(_breath)
+	var breath_stream := _bed("breath")
+	if breath_stream != null:
+		_breath = AudioStreamPlayer.new()
+		_breath.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+		_breath.stream = breath_stream
+		_breath.volume_db = -16.0
+		_breath.bus = BUS_FX
+		add_child(_breath)
 
-	_pen_drag = AudioStreamPlayer.new()
-	_pen_drag.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
-	_pen_drag.stream = _bed("pen_drag", _to_wav(_pen_drag_noise(), 0.0, true))
-	_pen_drag.volume_db = -60.0
-	_pen_drag.bus = BUS_PEN
-	add_child(_pen_drag)
+	var pen_stream := _bed("pen_drag")
+	if pen_stream != null:
+		_pen_drag = AudioStreamPlayer.new()
+		_pen_drag.playback_type = AudioServer.PLAYBACK_TYPE_STREAM
+		_pen_drag.stream = pen_stream
+		_pen_drag.volume_db = -60.0
+		_pen_drag.bus = BUS_PEN
+		add_child(_pen_drag)
 
 
 func _build_echo_bus() -> void:
@@ -3765,7 +3837,6 @@ func _menu_power(target: float, dur: float) -> Tween:
 
 func _menu_sounds(on: bool) -> void:
 	_sfx(snd["clunk"], -9.0, 0.6 if not on else 0.8)
-	_sfx(snd["thump"], -10.0, 1.4)
 	if on:
 		_sfx(snd["tv_on"], -16.0, 1.1)
 
@@ -3800,7 +3871,7 @@ func _menu_show() -> void:
 	lsv.add_child(_menu_list)
 	_menu_icons = MenuIcons.new()
 	_menu_icons.font = _terminal_font()
-	_menu_icons.colors = [INK, INK, COL_SAME, COL_UP, COL_DOWN, INK, INK, COL_SAME, INK, COL_DOWN, COL_UP, INK]
+	_menu_icons.colors = [INK, INK, COL_SAME, COL_UP, COL_DOWN, INK, INK, COL_SAME, INK, COL_DOWN, COL_UP, INK, COL_DOWN, INK]
 	_menu_icons.set_anchors_preset(Control.PRESET_FULL_RECT)
 	_menu_icons.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	rsv.add_child(_menu_icons)
@@ -3838,7 +3909,7 @@ func _close_menu(then_quit := false) -> void:
 
 const MENU_LABELS := {"resume": "RESUME", "bindings": "BINDINGS", "audio": "AUDIO", "phosphor": "PHOSPHOR", "credits": "CREDITS",
 	"endings": "ENDINGS", "reset": "RESET DATA", "quit": "QUIT"}
-const MENU_KINDS := {"resume": 0, "bindings": 2, "audio": 3, "phosphor": 5, "credits": 6, "endings": 11, "reset": 4, "quit": 4}
+const MENU_KINDS := {"resume": 0, "bindings": 2, "audio": 3, "phosphor": 5, "credits": 6, "endings": 11, "reset": 12, "quit": 4}
 
 func _menu_main_ids() -> Array:
 	var ids: Array = ["resume", "bindings", "audio", "phosphor", "credits"]
@@ -3851,7 +3922,7 @@ func _menu_main_ids() -> Array:
 func _menu_back(from_page: String) -> void:
 	if from_page == "reset_confirm":
 		_menu_go("reset")
-		_menu_sel = 1 if _reset_kind == "game" else 2
+		_menu_sel = 1 if _reset_kind == "game" else (3 if _reset_kind == "training" else 2)
 		_menu_refresh()
 		return
 	var ids := _menu_main_ids()
@@ -3881,7 +3952,7 @@ func _menu_rows() -> Array:
 		"bindings":
 			return [["LEVERS, DIAL", "MOUSE DRAG", true], ["PEN DRAW", "LEFT MOUSE", true], ["PEN ERASE", "MIDDLE MOUSE", true],
 				["PEN INK", "RIGHT MOUSE", true], ["PLAN MAP", "MIDDLE MOUSE / P", true], ["MAP LEVEL", "WHEEL / PGUP PGDN", true],
-				["RECENTRE MAP", "HOME / DBL CLICK", true], ["UP/DOWN MARKS", "U", true],
+				["RECENTER MAP", "HOME / DBL CLICK", true], ["UP/DOWN MARKS", "U", true],
 				["MANUAL / MENU", "M / ESC / TAB", true], ["BACK", "", true]]
 		"endings":
 			var rows: Array = []
@@ -3892,7 +3963,7 @@ func _menu_rows() -> Array:
 			rows.append(["BACK", "", true])
 			return rows
 	if _menu_page == "reset":
-		return [["CANCEL", "", true], ["ERASE GAME DATA", "", true], ["ERASE ENDING DATA", "", true]]
+		return [["CANCEL", "", true], ["ERASE GAME DATA", "", true], ["ERASE ENDING DATA", "", true], ["ERASE TRAINING DATA", "", true]]
 	if _menu_page == "reset_confirm":
 		return [["CANCEL", "", true], ["CONFIRM", "", true]]
 	if _menu_page == "phosphor":
@@ -3911,7 +3982,7 @@ func _bar(v: float) -> String:
 func _menu_refresh() -> void:
 	if _menu_list == null:
 		return
-	var titles := {"main": "SYSTEM", "audio": "AUDIO", "bindings": "BINDINGS", "phosphor": "PHOSPHOR", "reset": "RESET", "reset_confirm": "ERASE GAME DATA?" if _reset_kind == "game" else "ERASE ENDING DATA?", "endings": "ENDINGS"}
+	var titles := {"main": "SYSTEM", "audio": "AUDIO", "bindings": "BINDINGS", "phosphor": "PHOSPHOR", "reset": "RESET", "reset_confirm": {"game": "ERASE GAME DATA?", "endings": "ERASE ENDING DATA?", "training": "ERASE TRAINING DATA?"}[_reset_kind], "endings": "ENDINGS"}
 	_menu_list.title = titles[_menu_page]
 	_menu_list.rows = _menu_rows()
 	_menu_list.sel = _menu_sel
@@ -3925,8 +3996,10 @@ func _menu_refresh() -> void:
 			_menu_icons.kind = 2
 		elif _menu_page == "phosphor":
 			_menu_icons.kind = 5
-		elif _menu_page == "reset" or _menu_page == "reset_confirm":
-			_menu_icons.kind = 4
+		elif _menu_page == "reset":
+			_menu_icons.kind = [12, 12, 11, 13][clampi(_menu_sel, 0, 3)]
+		elif _menu_page == "reset_confirm":
+			_menu_icons.kind = {"game": 12, "endings": 11, "training": 13}[_reset_kind]
 		elif _menu_page == "endings":
 			if _menu_sel < ENDINGS.size():
 				var d: Dictionary = ENDINGS[_menu_sel]
@@ -4011,13 +4084,15 @@ func _menu_activate() -> void:
 			if _menu_sel == 0:
 				_menu_back("reset")
 			else:
-				_reset_kind = "game" if _menu_sel == 1 else "endings"
+				_reset_kind = ["game", "endings", "training"][clampi(_menu_sel - 1, 0, 2)]
 				_menu_go("reset_confirm")
 		"reset_confirm":
 			if _menu_sel == 0:
 				_menu_back("reset_confirm")
 			elif _reset_kind == "game":
 				_reset_progress()
+			elif _reset_kind == "training":
+				_reset_training()
 			else:
 				_reset_endings()
 		"audio":
@@ -4077,9 +4152,25 @@ func _menu_input(event: InputEvent) -> void:
 			KEY_ENTER, KEY_KP_ENTER, KEY_SPACE: _menu_activate()
 	elif event is InputEventMouseMotion or event is InputEventMouseButton:
 		var mouse := event as InputEventMouse
+		if event is InputEventMouseButton and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT and not (event as InputEventMouseButton).pressed:
+			_bar_drag = false
 		if _menu_list == null or not term_svc.get_global_rect().has_point(mouse.position):
 			return
-		var row := _menu_list.row_at(_crt_content_pos(term_svc, mouse.position))
+		var lp := _crt_content_pos(term_svc, mouse.position)
+		if event is InputEventMouseButton:
+			var wb := event as InputEventMouseButton
+			if wb.pressed and (wb.button_index == MOUSE_BUTTON_WHEEL_UP or wb.button_index == MOUSE_BUTTON_WHEEL_DOWN) and _menu_list.overflows():
+				_menu_list.scroll_by(-1 if wb.button_index == MOUSE_BUTTON_WHEEL_UP else 1)
+				_sfx(snd["detent"], -12.0, 1.0)
+				return
+			if wb.pressed and wb.button_index == MOUSE_BUTTON_LEFT and _menu_list.bar_hit(lp):
+				_bar_drag = true
+				_menu_list.bar_set(lp.y)
+				return
+		if event is InputEventMouseMotion and _bar_drag:
+			_menu_list.bar_set(lp.y)
+			return
+		var row := _menu_list.row_at(lp)
 		if row < 0 or not _menu_rows()[row][2]:
 			return
 		if event is InputEventMouseMotion:
@@ -4292,10 +4383,478 @@ func _start_intro() -> void:
 	_lift_veil(veil, INTRO_BLACK_TIME, INTRO_LIFT_TIME, Callable(), true)
 
 
+func _phosphor_bright() -> Color:
+	return (PHOSPHORS[clampi(phosphor, 0, PHOSPHORS.size() - 1)]["tint"] as Color).lerp(Color.WHITE, 0.35)
+
+
+func _tut_wanted() -> bool:
+	if not TUTORIAL_ON:
+		return false
+	if training_replay:
+		return true
+	return not training_done and shift_no == FIRST_SHIFT_NO
+
+
+func _tut_save_done() -> void:
+	training_done = true
+	training_replay = false
+	var cf := ConfigFile.new()
+	cf.load(SAVE_PATH)
+	cf.set_value("training", "done", true)
+	cf.set_value("training", "replay", false)
+	cf.save(SAVE_PATH)
+
+
+func _tut_start() -> void:
+	if not _tut_wanted():
+		return
+	var o := TutPingScr.new()
+	o.set_anchors_preset(Control.PRESET_FULL_RECT)
+	add_child(o)
+	_tut_ping = o
+	if pen_overlay != null:
+		pen_overlay.z_index = 2001
+	_tut_show(T_POWER)
+
+
+func _tut_end() -> void:
+	_tut = -1
+	_tut_save_done()
+	_tut_prepare(-1)
+	if is_instance_valid(_tut_ping):
+		_tut_ping.queue_free()
+	_tut_ping = null
+	if pen_overlay != null:
+		pen_overlay.z_index = 0
+	if fin_term != null:
+		fin_term.set_tutorial(false)
+
+
+func _hue_gap(a: Color, b: Color) -> float:
+	var d := absf(a.h - b.h)
+	return minf(d, 1.0 - d)
+
+
+func _tut_tint() -> Color:
+	var t: Color = PHOSPHORS[clampi(phosphor, 0, PHOSPHORS.size() - 1)]["tint"]
+	return t
+
+
+func _tut_pen_index() -> int:
+	var tint := _tut_tint()
+	var best := 1
+	var best_d := -1.0
+	for k in range(1, 4):
+		var ink: Color = PEN_INKS[k]["col"]
+		var d := _hue_gap(ink, tint)
+		if d > best_d:
+			best_d = d
+			best = k
+	return best
+
+
+func _tut_cols() -> Dictionary:
+	var tint := _tut_tint()
+	var pen_col: Color = PEN_INKS[_tut_pen_index()]["col"]
+	var desat := tint.s < 0.3
+	var ranked: Array = []
+	for k in TUT_PALETTE.size():
+		var c: Color = TUT_PALETTE[k]
+		if _hue_gap(c, pen_col) < 0.1:
+			continue
+		var d := 0.5 if desat else _hue_gap(c, tint)
+		ranked.append([d - float(k) * 0.001, c])
+	ranked.sort_custom(func(a: Array, b: Array) -> bool: return float(a[0]) > float(b[0]))
+	var first: Color = (ranked[0] as Array)[1]
+	var second: Color = first
+	for r in ranked:
+		var rc: Color = (r as Array)[1]
+		if _hue_gap(rc, first) >= 0.1:
+			second = rc
+			break
+	return {"text": first.lerp(Color.WHITE, 0.2), "line1": first, "line2": second}
+
+
+func _tut_text_col() -> Color:
+	var c: Color = _tut_cols()["text"]
+	return c
+
+
+func _tut_route_for(i: int) -> Array:
+	var here := _here()
+	if not (_t_depth.has(here) and _t_depth.has(pack_pos) and _t_depth.has(m_drop) and _t_depth.has(m_pack)):
+		return []
+	match i:
+		T_MARK_X, T_MARK_O, T_TRACE:
+			return [_tree_path(here, m_pack), _tree_path(m_pack, m_drop)]
+		T_TO_PACK:
+			return [_tree_path(here, pack_pos)]
+		T_TO_DROP:
+			return [_tree_path(here, m_drop)]
+	return []
+
+
+func _tut_set_route(i: int) -> void:
+	_tut_legs = _tut_route_for(i)
+	_tut_route = []
+	for k in _tut_legs.size():
+		var leg: Array = _tut_legs[k]
+		_tut_route += leg if k == 0 else leg.slice(1)
+	if screen != null:
+		screen.tut_legs = _tut_legs
+
+
+func _tut_multilevel() -> bool:
+	for c in _tut_route:
+		if (c as Vector3i).y != _here().y:
+			return true
+	return false
+
+
+func _tut_off_view() -> bool:
+	for c in _tut_route:
+		if (c as Vector3i).y != screen.view_level:
+			return true
+	return false
+
+
+func _tut_shift_dir() -> int:
+	if _tut != T_TO_PACK and _tut != T_TO_DROP:
+		return 0
+	var here := _here()
+	var k := _tut_route.find(here)
+	if k < 0 or k + 1 >= _tut_route.size():
+		return 0
+	var nxt: Vector3i = _tut_route[k + 1]
+	return signi(nxt.y - here.y)
+
+
+func _tut_targets(i: int) -> Array:
+	match i:
+		T_POWER:
+			return [sys_switch]
+		T_COORDS:
+			return [term_svc, fin_svc, screen_svc]
+		T_LEVELS, T_ARROWS:
+			return [screen_svc, shifter]
+		T_PEN:
+			return [pen_dock]
+		T_MARK_X:
+			return [screen_svc, shifter] if screen.view_level != m_pack.y else [screen_svc]
+		T_MARK_O:
+			return [screen_svc, shifter] if screen.view_level != m_drop.y else [screen_svc]
+		T_TRACE:
+			return [screen_svc, shifter] if _tut_off_view() else [screen_svc]
+		T_SAFETY:
+			return [run_switch]
+		T_TO_PACK, T_TO_DROP:
+			return [stick, shifter] if _tut_shift_dir() != 0 else [stick]
+		T_GRAB, T_RELEASE:
+			return [clamp_lever, dial]
+	return []
+
+
+func _tut_lit(i: int) -> Array:
+	if i < T_COORDS:
+		return []
+	var base: Array = [term_svc, fin_svc, _map_block]
+	if i <= T_TRACE:
+		return base + [pen_dock, shifter]
+	if i == T_SAFETY:
+		return base + [run_switch]
+	return base + [stick, shifter, clamp_lever, dial, run_switch]
+
+
+func _tut_lines(i: int) -> Array:
+	var lv_plan := ["THE ROUTE CHANGES LEVEL.", "PAGE UP / PAGE DOWN CHANGES THE MAP LEVEL."] if _tut_multilevel() else []
+	var lv_pack := ["THE LINE CHANGES LEVEL. USE THE Z-LEVEL CONTROL TO CHANGE LEVEL."] if _tut_multilevel() else []
+	var lv_drop := ["THE LINE CHANGES LEVEL. USE Z-LEVEL CONTROL TO CHANGE LEVEL."] if _tut_multilevel() else []
+	match i:
+		T_COORDS:
+			return ["NOTE THE PACKAGE AND DROP COORDINATES.", "CLICK THE TERMINAL TO CONTINUE."]
+		T_LEVELS:
+			return ["USE THE Z-LEVEL CONTROLS TO CHANGE THE MAP LEVEL.", "GO TO ANOTHER LEVEL, THEN RETURN TO THE CRANE LEVEL."]
+		T_ARROWS:
+			return ["A GREEN ARROW ABOVE A DOT MEANS THE CRANE CAN GO UP FROM THAT POINT.", "A RED ARROW MEANS THE CRANE CAN GO DOWN FROM THAT POINT.", "TAP THE TERMINAL TO CONTINUE."]
+		T_PEN:
+			return ["PLANNING ON.", "TAKE THE PEN."]
+		T_MARK_X:
+			return ["MARK THE PACKAGE POSITION ON THE MAP.", "HOLD THE LEFT BUTTON TO DRAW. THE RIGHT BUTTON CHANGES THE INK COLOR."]
+		T_MARK_O:
+			return ["NOW MARK THE DROP POSITION."] + lv_plan
+		T_TRACE:
+			return ["TRACE THE DOTTED LINE FROM THE CRANE TO THE PACKAGE, THEN TO THE DROP. I RECOMMEND ALTERNATING COLORS.", "THE DOTTED LINE IS FOR TRAINING PURPOSES ONLY."] + lv_plan
+		T_SAFETY:
+			return ["ROUTE PLANNED.", "DISABLE THE SAFETY WHEN READY."]
+		T_TO_PACK:
+			return ["SAFETY DISABLED. THE CRANE IS LIVE.", "MOVE THE CRANE WITH THE STICK.", "FOLLOW THE TRACED LINE TO THE PACKAGE."] + lv_pack
+		T_GRAB:
+			return ["PACKAGE REACHED.", "FLIP THE CLAMP LEVER TO GRAB THE PACKAGE."]
+		T_TO_DROP:
+			return ["PACKAGE CLAMPED.", "FOLLOW THE PATH TO THE DROP POINT."] + lv_drop
+		T_RELEASE:
+			return ["DROP POINT REACHED.", "FLIP THE CLAMP LEVER TO RELEASE THE PACKAGE."]
+		TUT_LAST + 1:
+			if state == State.DONE:
+				return ["FIRST DELIVERY COMPLETE.", "THE SHIFT IS OVER. POWER OFF AND PROGRESS TO THE NEXT SHIFT."]
+			return ["FIRST DELIVERY COMPLETE.", "THE NEXT PARCEL IS LISTED ABOVE. PLAN, DRIVE, CLAMP AND DROP THE SAME WAY.", "WHEN THE SHIFT ENDS, POWER OFF AND PROGRESS TO THE NEXT SHIFT."]
+	return []
+
+
+func _tut_hint_lines(key: String) -> Array:
+	match key:
+		"clamp_empty":
+			return ["THE CLAMP CLOSED ON NOTHING.", "YOU ARE NOT OVER THE PACKAGE. FOLLOW THE PATH."]
+		"wrong_drop":
+			return ["THE PACKAGE WAS NOT RELEASED AT THE DROP.", "PICK IT UP AGAIN AND CARRY IT TO THE DROP."]
+		"planning_off":
+			return ["PLANNING IS OFF.", "PRESS P OR MIDDLE-CLICK THE MAP TO TURN IT ON."]
+		"level_pack":
+			return ["THE PACKAGE IS ON ANOTHER LEVEL.", "CHANGE THE MAP LEVEL TO FIND IT."]
+		"level_drop":
+			return ["THE DROP IS ON ANOTHER LEVEL.", "CHANGE THE MAP LEVEL TO FIND IT."]
+		"level_trace":
+			return ["PART OF THE LINE IS ON ANOTHER LEVEL.", "CHANGE THE MAP LEVEL AND TRACE IT THERE TOO."]
+		"shift_up", "shift_down":
+			return ["LEVEL CHANGE AT THIS CELL."]
+	return []
+
+
+func _tut_prepare(i: int) -> void:
+	if screen == null:
+		return
+	var mode := ""
+	match i:
+		T_MARK_X:
+			mode = "x"
+		T_MARK_O:
+			mode = "o"
+		T_TRACE, T_TO_PACK, T_TO_DROP:
+			mode = "route"
+	screen.tut_mode = mode
+	screen.tut_x = m_pack
+	screen.tut_o = m_drop
+	if i >= T_MARK_X and i <= T_TRACE or i == T_TO_PACK or i == T_TO_DROP:
+		_tut_set_route(i)
+	else:
+		_tut_set_route(-1)
+	_tut_bases = {}
+	for lv in screen.pen_strokes:
+		_tut_bases[lv] = (screen.pen_strokes[lv] as Array).size()
+	screen.queue_redraw()
+
+
+func _tut_show(i: int, flip := true) -> void:
+	if i > TUT_LAST:
+		if i == TUT_LAST + 1:
+			_tut_print(i, false)
+		_tut_end()
+		return
+	_tut = i
+	_tut_said = {}
+	_tut_away = false
+	_tut_sd_prev = 0
+	if i == T_ARROWS and screen != null:
+		screen.show_updown = true
+	if i == T_MARK_X:
+		_set_pen_ink(_tut_pen_index())
+	if i == T_PEN and (pen_grabbed or pen_active_screen != ""):
+		_tut_show(T_MARK_X)
+		return
+	_tut_prepare(i)
+	if is_instance_valid(_tut_ping):
+		_tut_ping.targets = _tut_targets(i)
+		_tut_ping.lit = _tut_lit(i)
+	if fin_term != null:
+		fin_term.set_tutorial(true)
+	if i > T_COORDS:
+		_tut_print(i, flip)
+
+
+func _tut_flip() -> void:
+	for k in term._rows_visible():
+		term.add_text("")
+
+
+func _tut_gaps(lines: Array, head: int) -> int:
+	var need := head
+	for ln in lines:
+		need += term.row_count(String(ln))
+	var vis: int = term._rows_visible()
+	if need + lines.size() <= vis:
+		return lines.size()
+	if need + 1 <= vis:
+		return 1
+	return 0
+
+
+func _tut_print(i: int, flip := true) -> void:
+	var col := _tut_text_col()
+	if flip and i >= T_LEVELS and i <= TUT_LAST:
+		_q_call(_tut_flip, 0.3)
+	else:
+		_q_rule(0.4)
+	var lines := _tut_lines(i)
+	var gaps := _tut_gaps(lines, 1 if i <= TUT_LAST else 0)
+	if i <= TUT_LAST:
+		_q_text("STEP  %d / %d" % [i, TUT_LAST], 0.8, col)
+	for k in lines.size():
+		if gaps >= lines.size() or (gaps == 1 and k == 0):
+			_q_gap()
+		_q_text(String(lines[k]), 0.9, col)
+
+
+func _tut_hint(key: String) -> void:
+	var col := _tut_text_col()
+	var lines := _tut_hint_lines(key)
+	var gaps := _tut_gaps(lines, 0)
+	for k in lines.size():
+		if gaps >= lines.size() or (gaps == 1 and k == 0):
+			_q_gap()
+		_q_text(String(lines[k]), 0.8, col)
+
+
+func _tut_hint_once(key: String) -> void:
+	if _tut_said.has(key):
+		return
+	_tut_said[key] = true
+	_tut_hint(key)
+
+
+func _tut_orders_ready() -> void:
+	if _tut == T_COORDS:
+		_tut_print(T_COORDS)
+
+
+func _tut_tick() -> void:
+	if is_instance_valid(_tut_ping):
+		_tut_ping.visible = not menu_open and not (manual_layer != null and manual_layer.visible)
+		var t := _tut_targets(_tut)
+		if t != _tut_ping.targets:
+			_tut_ping.targets = t
+	var c := _tut_cols()
+	var ct: Color = c["text"]
+	var c1: Color = c["line1"]
+	var c2: Color = c["line2"]
+	if screen != null:
+		screen.tut_col = c1
+		screen.tut_cols = [c2] if _tut == T_TO_DROP else [c1, c2]
+	if fin_term != null:
+		fin_term.set_tut_col(ct)
+	var sd := _tut_shift_dir()
+	if sd != 0 and _tut_sd_prev == 0:
+		_tut_hint("shift_up" if sd > 0 else "shift_down")
+	_tut_sd_prev = sd
+
+
+func _tut_event(ev: String) -> void:
+	if _tut < 0:
+		return
+	var i: int = TUT_EVENT_STEP.get(ev, -1)
+	if ev == "pen" and _tut < T_PEN:
+		return
+	if i >= _tut:
+		_tut_show(i + 1)
+
+
+func _tut_wants_ack() -> bool:
+	return (_tut == T_COORDS or _tut == T_ARROWS) and _queue.is_empty() and not booting and not menu_open
+
+
+func _tut_ack() -> void:
+	if not _tut_wants_ack():
+		return
+	_sfx(snd["button"], -10.0)
+	_tut_event("ack_coords" if _tut == T_COORDS else "ack_arrows")
+
+
+func _tut_on_view() -> void:
+	if _tut != T_LEVELS or screen == null:
+		return
+	if screen.view_level != crane_level:
+		_tut_away = true
+	elif _tut_away:
+		_tut_event("levels")
+
+
+func _tut_arrived() -> void:
+	if _tut != T_TO_PACK and _tut != T_TO_DROP:
+		return
+	if _tut == T_TO_PACK and _here() == pack_pos:
+		_tut_event("at_pack")
+	elif _tut == T_TO_DROP and _here() == m_drop:
+		_tut_event("at_drop")
+	else:
+		_tut_set_route(_tut)
+		screen.queue_redraw()
+
+
+func _tut_near(list: Array, base: int, centre: Vector2) -> bool:
+	for k in range(base, list.size()):
+		for q in (list[k] as Dictionary)["pts"]:
+			if (q as Vector2).distance_to(centre) <= 0.75:
+				return true
+	return false
+
+
+func _tut_coverage() -> float:
+	var samples: Array = []
+	for i in range(1, _tut_route.size()):
+		var a: Vector3i = _tut_route[i - 1]
+		var b: Vector3i = _tut_route[i]
+		if a.y != b.y:
+			continue
+		var pa := Vector2(float(a.x), float(a.z))
+		var pb := Vector2(float(b.x), float(b.z))
+		samples.append([a.y, pa])
+		samples.append([a.y, pa.lerp(pb, 0.5)])
+	if samples.is_empty():
+		return 1.0
+	var hit := 0
+	for s in samples:
+		var sm: Array = s
+		var lv: int = sm[0]
+		var list: Array = screen.pen_strokes.get(lv, [])
+		if _tut_near_pt(list, int(_tut_bases.get(lv, 0)), sm[1], 0.65):
+			hit += 1
+	return float(hit) / float(samples.size())
+
+
+func _tut_near_pt(list: Array, base: int, centre: Vector2, radius: float) -> bool:
+	for k in range(base, list.size()):
+		for q in (list[k] as Dictionary)["pts"]:
+			if (q as Vector2).distance_to(centre) < radius:
+				return true
+	return false
+
+
+func _tut_stroke() -> void:
+	if _tut < T_MARK_X or _tut > T_TRACE or screen == null:
+		return
+	var lv: int = screen.view_level
+	var list: Array = screen.pen_strokes.get(lv, [])
+	var base := int(_tut_bases.get(lv, 0))
+	if _tut == T_MARK_X:
+		if lv != m_pack.y:
+			_tut_hint_once("level_pack")
+		elif _tut_near(list, base, Vector2(float(m_pack.x), float(m_pack.z))):
+			_tut_event("mark_x")
+	elif _tut == T_MARK_O:
+		if lv != m_drop.y:
+			_tut_hint_once("level_drop")
+		elif _tut_near(list, base, Vector2(float(m_drop.x), float(m_drop.z))):
+			_tut_event("mark_o")
+	else:
+		if _tut_coverage() >= 0.7:
+			_tut_event("traced")
+		elif _tut_off_view():
+			_tut_hint_once("level_trace")
+
+
 func _show_title(veil: ColorRect) -> float:
 	var card := TitleScr.new()
 	card.font = _terminal_font()
-	card.ink = (PHOSPHORS[clampi(phosphor, 0, PHOSPHORS.size() - 1)]["tint"] as Color).lerp(Color.WHITE, 0.35)
+	card.ink = _phosphor_bright()
 	card.line_a = TITLE_LINE_A
 	card.line_b = TITLE_LINE_B
 	card.delay = TITLE_DELAY
@@ -4345,7 +4904,7 @@ func _contract_sfx(key: String) -> void:
 		"clunk":
 			_sfx(snd["clunk"], -8.0, 0.8)
 		"thump":
-			_sfx(snd["thump"], -6.0, 1.0)
+			_sfx(snd["clunk"], -6.0, 0.6)
 		_:
 			_sfx(snd["button"], -8.0)
 
@@ -4612,9 +5171,25 @@ func _reset_progress() -> void:
 	var cf := ConfigFile.new()
 	cf.load(SAVE_PATH)
 	cf.erase_section("game")
+	cf.erase_section("training")
 	cf.save(SAVE_PATH)
 	_sfx(snd["clunk"], -6.0, 0.7)
 	_menu_note = "GAME DATA ERASED"
+	_menu_refresh()
+	get_tree().create_timer(0.6).timeout.connect(_restart_game)
+
+
+func _reset_training() -> void:
+	if _menu_busy:
+		return
+	_menu_busy = true
+	var cf := ConfigFile.new()
+	cf.load(SAVE_PATH)
+	cf.erase_section("training")
+	cf.set_value("training", "replay", true)
+	cf.save(SAVE_PATH)
+	_sfx(snd["clunk"], -6.0, 0.7)
+	_menu_note = "TRAINING DATA ERASED"
 	_menu_refresh()
 	get_tree().create_timer(0.6).timeout.connect(_restart_game)
 
@@ -4675,7 +5250,11 @@ func _pen_color() -> Color:
 
 
 func _cycle_pen_ink() -> void:
-	pen_ink = (pen_ink + 1) % PEN_INKS.size()
+	_set_pen_ink((pen_ink + 1) % PEN_INKS.size())
+
+
+func _set_pen_ink(idx: int) -> void:
+	pen_ink = idx
 	var c := _pen_color()
 	if pen_overlay != null:
 		pen_overlay.accent = c
@@ -4690,6 +5269,8 @@ func _load_game() -> void:
 	var cf := ConfigFile.new()
 	if cf.load(SAVE_PATH) != OK:
 		return
+	training_done = bool(cf.get_value("training", "done", false))
+	training_replay = bool(cf.get_value("training", "replay", false))
 	_contract_done = bool(cf.get_value("game", "contract_signed", false))
 	if _contract_done:
 		operator_name = str(cf.get_value("game", "operator_name", ""))
@@ -4721,15 +5302,6 @@ func _load_game() -> void:
 	_print_finance()
 
 
-func _override_sounds() -> void:
-	for key in snd.keys():
-		var k := str(key)
-		if k.begins_with("bridge_") or k.begins_with("trolley_") or k.begins_with("scrape_"):
-			continue
-		var s := _load_sample(k)
-		if s != null:
-			snd[key] = s
-
 
 func _load_sample(key: String) -> AudioStream:
 	for ext in ["ogg", "wav", "mp3"]:
@@ -4741,10 +5313,10 @@ func _load_sample(key: String) -> AudioStream:
 	return null
 
 
-func _bed(key: String, fallback: AudioStream) -> AudioStream:
+func _bed(key: String) -> AudioStream:
 	var s := _load_sample(key)
 	if s == null:
-		return fallback
+		return null
 	if s is AudioStreamOggVorbis:
 		(s as AudioStreamOggVorbis).loop = true
 	elif s is AudioStreamMP3:
@@ -4773,34 +5345,6 @@ func _update_pen_drag(delta: float) -> void:
 		_pen_drag.stop()
 
 
-func _pen_drag_noise() -> PackedFloat32Array:
-	var n := int(MIX_RATE * 0.6)
-	var xf := 1500
-	var raw := PackedFloat32Array()
-	raw.resize(n + xf)
-	var a := 0.0
-	var b := 0.0
-	for i in n + xf:
-		var w := _rng.randf_range(-1.0, 1.0)
-		a = lerpf(a, w, 0.14)
-		b = lerpf(b, w, 0.015)
-		var t := float(i) / MIX_RATE
-		raw[i] = (a - b) * (0.85 + 0.15 * sin(TAU * 17.0 * t))
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var peak := 0.001
-	for i in n:
-		var v := raw[i]
-		if i < xf:
-			var k := float(i) / float(xf)
-			v = raw[i] * k + raw[n + i] * (1.0 - k)
-		out[i] = v
-		peak = maxf(peak, absf(v))
-	for i in n:
-		out[i] = out[i] / peak * 0.4
-	return out
-
-
 func _sfx_pen(stream: AudioStream, volume_db := 0.0, pitch := 1.0) -> void:
 	_sfx(stream, volume_db, pitch, BUS_PEN)
 
@@ -4822,190 +5366,6 @@ func _sfx(stream: AudioStream, volume_db := 0.0, pitch := 1.0, bus_override := &
 	p.play()
 
 
-func _to_wav(mono: PackedFloat32Array, pan: float, loop := false) -> AudioStreamWAV:
-	var gain_l := clampf(1.0 - maxf(pan, 0.0), 0.0, 1.0)
-	var gain_r := clampf(1.0 + minf(pan, 0.0), 0.0, 1.0)
-	var data := PackedByteArray()
-	data.resize(mono.size() * 4)
-	for i in mono.size():
-		var s := clampf(mono[i], -1.0, 1.0)
-		data.encode_s16(i * 4, int(s * gain_l * 32767.0))
-		data.encode_s16(i * 4 + 2, int(s * gain_r * 32767.0))
-	var wav := AudioStreamWAV.new()
-	wav.format = AudioStreamWAV.FORMAT_16_BITS
-	wav.mix_rate = MIX_RATE
-	wav.stereo = true
-	wav.data = data
-	if loop:
-		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		wav.loop_begin = 0
-		wav.loop_end = mono.size()
-	return wav
-
-
-func _metal_click(freq: float, length := 0.09, decay := 40.0) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	for i in n:
-		var t := float(i) / MIX_RATE
-		var env := exp(-t * decay)
-		var tone := sin(TAU * freq * t) + 0.4 * sin(TAU * freq * 2.76 * t)
-		var nz := _rng.randf_range(-1.0, 1.0)
-		out[i] = (tone * 0.55 + nz * 0.3) * env
-	return out
-
-
-func _scrape(length := 0.45) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var lp := 0.0
-	for i in n:
-		var t := float(i) / MIX_RATE
-		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.35)
-		var env := (1.0 - t / length) * (0.6 + 0.4 * sin(TAU * 38.0 * t))
-		out[i] = lp * env * 1.6
-	return out
-
-
-func _clunk(length := 0.3) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	for i in n:
-		var t := float(i) / MIX_RATE
-		out[i] = (sin(TAU * 70.0 * t) * exp(-t * 14.0)
-			+ _rng.randf_range(-1.0, 1.0) * 0.15 * exp(-t * 40.0))
-	return out
-
-
-func _boom(length := 0.45) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	for i in n:
-		var t := float(i) / MIX_RATE
-		out[i] = (sin(TAU * 52.0 * t) * exp(-t * 9.0) * 0.9
-			+ sin(TAU * 118.0 * t) * exp(-t * 18.0) * 0.4
-			+ _rng.randf_range(-1.0, 1.0) * 0.25 * exp(-t * 35.0))
-	return out
-
-
-func _rattle(length := 0.5) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	out.fill(0.0)
-	var blen := int(MIX_RATE * 0.05)
-	for b in 9:
-		var s0 := int(_rng.randf() * float(n - blen - 1))
-		var amp := _rng.randf_range(0.4, 1.0)
-		for i in blen:
-			out[s0 + i] += _rng.randf_range(-1.0, 1.0) * amp * exp(-float(i) / MIX_RATE * 90.0)
-	return out
-
-
-func _latch(length := 0.3) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	for i in n:
-		var t := float(i) / MIX_RATE
-		out[i] = (sin(TAU * 260.0 * t) * exp(-t * 28.0) * 0.6
-			+ sin(TAU * 60.0 * t) * exp(-t * 16.0) * 0.8
-			+ _rng.randf_range(-1.0, 1.0) * 0.2 * exp(-t * 90.0))
-	return out
-
-
-func _creak(length := 0.55) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var ph := 0.0
-	for i in n:
-		var t := float(i) / MIX_RATE
-		var f := 90.0 + 28.0 * sin(TAU * 4.0 * t)
-		ph += TAU * f / MIX_RATE
-		var env := sin(PI * t / length)
-		out[i] = (sin(ph) * 0.5 + sin(ph * 2.01) * 0.25
-			+ _rng.randf_range(-1.0, 1.0) * 0.05) * env
-	return out
-
-
-func _slosh(length := 0.6) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var lp := 0.0
-	for i in n:
-		var t := float(i) / MIX_RATE
-		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.12)
-		var env := sin(PI * t / length) * (0.7 + 0.3 * sin(TAU * 9.0 * t))
-		out[i] = lp * env * 2.2
-	return out
-
-
-func _glitch_beep() -> PackedFloat32Array:
-	var n := int(MIX_RATE * 0.62)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var freqs := [1180.0, 1180.0, 740.0, 1560.0, 620.0, 620.0, 980.0, 440.0]
-	var seg_len := 0.075
-	var phase := 0.0
-	for i in n:
-		var t := float(i) / MIX_RATE
-		var seg := int(t / seg_len)
-		var f: float = freqs[seg % freqs.size()]
-		f *= 1.0 + 0.04 * sin(TAU * 29.0 * t)
-		phase += TAU * f / MIX_RATE
-		var in_seg := fmod(t, seg_len) / seg_len
-		var gate := 1.0 if in_seg < 0.78 else 0.0
-		if (seg == 3 or seg == 6) and in_seg > 0.35:
-			gate = 0.0
-		var sq := 1.0 if sin(phase) > 0.0 else -1.0
-		var v := sq * 0.45 + sin(phase * 2.0) * 0.12
-		v = roundf(v * 6.0) / 6.0
-		if seg >= 5:
-			v += _rng.randf_range(-0.15, 0.15)
-		out[i] = v * gate * exp(-t * 2.2) * 0.8
-	return out
-
-
-func _alarm(length := 0.3) -> PackedFloat32Array:
-	var n := int(MIX_RATE * length)
-	var out := PackedFloat32Array()
-	out.resize(n)
-	for i in n:
-		var t := float(i) / MIX_RATE
-		var f := 880.0 if t < 0.15 else 660.0
-		var env := 1.0 if fmod(t, 0.15) < 0.12 else 0.0
-		out[i] = sin(TAU * f * t) * env * 0.5
-	return out
-
-
-func _hum() -> PackedFloat32Array:
-	var n := MIX_RATE * 2
-	var out := PackedFloat32Array()
-	out.resize(n)
-	for i in n:
-		var t := float(i) / MIX_RATE
-		out[i] = (0.5 * sin(TAU * 50.0 * t) + 0.25 * sin(TAU * 100.0 * t)
-			+ 0.12 * sin(TAU * 150.0 * t))
-	return out
-
-
-func _breathing() -> PackedFloat32Array:
-	var n := MIX_RATE * 4
-	var out := PackedFloat32Array()
-	out.resize(n)
-	var lp := 0.0
-	for i in n:
-		var t := float(i) / MIX_RATE
-		lp = lerpf(lp, _rng.randf_range(-1.0, 1.0), 0.06)
-		var env := 0.5 - 0.5 * cos(TAU * 0.5 * t)
-		out[i] = lp * env * 3.0
-	return out
 
 
 func _dbg_label(text: String, col: Color, fs := 11) -> Label:

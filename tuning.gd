@@ -226,6 +226,10 @@ extends Control
 @export_range(0.0, 1.0, 0.01) var TITLE_STEP := 0.49
 
 
+@export_group("Tutorial")
+@export var TUTORIAL_ON := true
+
+
 @export_group("Audio")
 @export_range(-60.0, 0.0, 0.5) var HUM_DB := -26.0
 @export_range(-60.0, 0.0, 0.5) var AMBIENCE_DB := -12.0
@@ -239,8 +243,7 @@ extends Control
 @export_range(0.0, 20.0, 0.5) var INTRO_BLACK_TIME := 5.0
 @export_range(0.5, 10.0, 0.5) var INTRO_LIFT_TIME := 3.5
 @export_range(1.0, 30.0, 0.5) var MUSIC_SETTLE_TIME := 8.0
-@export var ECHO_KEYS := PackedStringArray(["clunk", "thump", "latch", "creak", "box", "scrap", "alarm",
-	"breaker", "lever", "tram", "lights", "dot", "scrape_L", "scrape_C", "scrape_R"])
+@export var ECHO_KEYS := PackedStringArray(["clunk", "latch", "breaker", "lever", "tram", "lights", "dot"])
 @export_range(0.0, 1.0, 0.01) var ECHO_ROOM := 0.8
 @export_range(0.0, 1.0, 0.01) var ECHO_DAMPING := 0.5
 @export_range(0.0, 1.0, 0.01) var ECHO_WET := 0.3
